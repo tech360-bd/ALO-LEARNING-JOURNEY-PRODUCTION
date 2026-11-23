@@ -94,7 +94,8 @@ public/generated/
 .vscode/
 .idea/
 !.env.example
-skills/
+# Top-level skills directory only (do not shadow nested src/app/api/v1/organisation/skills/)
+/skills/
 __pycache__/
 *.py[cod]
 .env.config
