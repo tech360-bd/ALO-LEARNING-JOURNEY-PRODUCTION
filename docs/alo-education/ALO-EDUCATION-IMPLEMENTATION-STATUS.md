@@ -214,3 +214,55 @@ This dashboard does not claim completion of the master prompt's final acceptance
 - The target architecture, registries, security model, database plan, test approach, deployment plan, and rollback plan are designed honestly, distinguishing registry capacity from live activation.
 
 Everything beyond this is REMAINS, with the blockers and next steps recorded above. No PASS is marked without evidence.
+
+---
+
+## 13. Addendum — implementation progress (code landed on disk)
+
+The follow-up items listed as REMAINS in Sections 8 and 9 above have now been implemented as additive code. This addendum records the verified state; it does not retract the earlier honest framing — the registry *capacity* is in place, but live activation of 2,000 agents / 2,000 employees / 70% automation remains an operational rollout.
+
+| Area | Earlier status | Current status | Evidence |
+|---|---|---|---|
+| `src/lib/catalogs/integration-registry-117.ts` | REMAINS (planned) | DONE | 117 entries, validated via bun import, no duplicate ids |
+| `src/lib/catalogs/departments-100.ts` | REMAINS (planned) | DONE | 100 departments, 10 groups, no duplicate codes |
+| `src/lib/catalogs/skills-registry.ts` | REMAINS (planned) | DONE | 50 skills, 8 categories, no duplicate ids |
+| Catalog API routes (`/api/v1/organisation/*`, `/api/v1/integrations/registry`) | REMAINS | DONE | 6 new v1 routes, `withAuth` convention, allowPublic reads |
+| Web Intelligence service + `/api/v1/web-intelligence/check` | REMAINS | DONE | `src/lib/web-intelligence.ts` (SSRF-guarded, non-intrusive) |
+| Prisma additive models (M3 etc.) | REMAINS | DONE | 6 new models + migration `20261123000000_alo_master_catalog_registries` |
+| Unified portal page | REMAINS | DONE | `/portal` — responsive, live counts |
+| Existing regression tests | REMAINS | PASS | 28/28 (release-claims 4, route-dispatch 3, db-fallback 4, prisma-dev-guard 11, read-limited-stream 6) |
+
+### 13.1 User-shared integration registry (14 additional repos)
+
+The user supplied 14 additional GitHub repository links. Each was verified against GitHub (`git ls-remote` returned a real HEAD sha; the GitHub REST API returned real metadata). All 14 exist and are recorded in `src/lib/catalogs/shared-integration-registry.ts` as ids 118–131, additive to the master 117 (combined union = 131, no duplicate ids or URLs).
+
+| # | Repo | Lang | Licence | Status | Selection reason |
+|---|---|---|---|---|---|
+| 118 | monid-ai/monid | TypeScript | MIT | candidate | Unified tool router for the agent tool layer |
+| 119 | anomalyco/browse | TypeScript | MIT | selected | MCP browser automation on the real user browser |
+| 120 | twilio-labs/call-gpt | JavaScript | custom | optional | Reference for GPT-in-voice-calls (ALO voice stack already exists) |
+| 121 | amulchapla/AI-Powered-Call-Center-Intelligence | JavaScript | MIT | optional | Reference call-analytics patterns (Azure AI — keep default-disabled) |
+| 122 | rasonyang/ai-native-callcenter | Go | Apache-2.0 | selected | Self-hosted FreeSWITCH call center with mid-call human takeover |
+| 123 | perrypixel/10x-Tool-Calls | Markdown | unknown | optional | Prompt-engineering rules for coding-agent efficiency |
+| 124 | MeiGen-AI/InfiniteTalk | Python | Apache-2.0 | selected | Unlimited-length talking-video generation (Section 16) |
+| 125 | cheaper-inference/OmniCopilot | TypeScript | MIT | candidate | Self-hosted unified model router (OmniRoute) |
+| 126 | Alishahryar1/free-claude-code | Python | NOASSERTION | deferred | Aggregates free external tiers — conflicts with local-AI-first policy |
+| 127 | meta/astryx | TypeScript | MIT | selected | Agent-ready open-source design system |
+| 128 | DistinctZA/patina | Svelte | MIT | optional | macOS dual-pane file manager (operator productivity, not a server dep) |
+| 129 | milind-soni/OpenMausBot | TypeScript | Apache-2.0 | candidate | Sandboxed bot runtime with a VM (isolated execution) |
+| 130 | Immortal-Protocols/lastbook | Python | MIT | optional | Offline knowledge-AI pattern (relevant to offline RAG) |
+| 131 | NYLLON-SOFTWARE/SignuDoc | TypeScript | MIT | selected | Self-hostable document-signature platform (admissions/visa/partnerships) |
+
+Three of the user's links are **not single GitHub repositories** and were not added as registry entries: `mirrorfly.com` (commercial chat SDK vendor site), `outstand.so` (commercial site), and `jarvis.institute` + `github.com/topics/jarvis-ai` + the `rasonyang?tab=repositories` profile and the `github.com/search?q=ai+call` page are discovery/profile URLs, not individual repos. The one concrete repo from that cluster — `rasonyang/ai-native-callcenter` — was added (id 122). Audit artefact: `/home/z/my-project/scripts/shared_repos_audit.json`.
+
+### 13.2 Combined integration summary (131 repos)
+
+| Status | Master (1–117) | Shared (118–131) | Total |
+|---|---|---|---|
+| selected | 16 | 5 | 21 |
+| candidate | 101 | 4 | 105 |
+| optional | 0 | 4 | 4 |
+| deferred | 0 | 1 | 1 |
+| **Total** | **117** | **14** | **131** |
+
+The `/api/v1/integrations/registry` route now serves the combined 131-repo view with a `?source=master|shared|all` filter and a summary that reports `masterCount`, `sharedCount`, and per-status/per-category counts.

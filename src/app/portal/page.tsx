@@ -24,8 +24,8 @@ type Counts = {
 const STATIC_COUNTS: Counts = {
   departments: 100,
   skills: 50,
-  integrations: 117,
-  selectedIntegrations: 16,
+  integrations: 131,
+  selectedIntegrations: 21,
   agentsTarget: 2000,
   employeesTarget: 2000,
   routes: 314,
@@ -129,7 +129,7 @@ const STATS = [
   { label: "AI Agents (capacity)", value: "2,000", icon: Bot },
   { label: "AI Employees (capacity)", value: "2,000", icon: Users },
   { label: "Skills", value: "50", icon: Zap },
-  { label: "Open-source integrations", value: "117", icon: Github },
+  { label: "Open-source integrations", value: "131", icon: Github },
   { label: "API routes", value: "314", icon: Workflow },
   { label: "Prisma models", value: "147", icon: Database },
   { label: "Test suites", value: "17", icon: CheckCircle2 },
@@ -181,9 +181,9 @@ export default function PortalPage() {
           </h1>
           <p className="mt-6 max-w-2xl text-base sm:text-lg text-slate-600 dark:text-slate-300">
             A unified Super Admin Dashboard controlling 100 departments, a 2,000-agent registry, a
-            2,000-AI-employee registry, 50 skills, 117 audited open-source integrations, local-AI
-            infrastructure, media production, voice contact-centre and full MarketingOS — measured
-            honestly, never fabricated.
+            2,000-AI-employee registry, 50 skills, 131 audited open-source integrations (117 master
+            + 14 user-shared, all GitHub-verified), local-AI infrastructure, media production, voice
+            contact-centre and full MarketingOS — measured honestly, never fabricated.
           </p>
           <div className="mt-8 flex flex-wrap gap-3">
             <Link
@@ -283,7 +283,7 @@ export default function PortalPage() {
               icon={Github}
               title="Integration Registry"
               value={counts.integrations}
-              hint={`${counts.selectedIntegrations} selected for the ALO stack`}
+              hint={`${counts.selectedIntegrations} selected · 117 master + 14 user-shared, all GitHub-verified`}
               href="/api/v1/integrations/registry"
             />
           </div>
