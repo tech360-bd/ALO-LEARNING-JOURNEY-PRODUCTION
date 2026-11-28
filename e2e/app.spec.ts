@@ -127,11 +127,11 @@ test.describe("ALO Learning Journey E2E", () => {
     await page.getByRole("tab", { name: "Sign Up" }).click();
 
     const signUpPanel = page.getByRole("tabpanel", { name: "Sign Up" });
-    await signUpPanel.getByPlaceholder("John Doe").fill("E2E Tenant Owner");
-    await signUpPanel.getByPlaceholder("you@company.com").fill(email);
-    await signUpPanel.getByPlaceholder("Create password").fill(password);
-    await signUpPanel.getByPlaceholder("Company").fill(`ALO E2E Org ${suffix}`);
-    await signUpPanel.getByPlaceholder("Industry").fill("Education");
+    await signUpPanel.getByPlaceholder("John Doe", { exact: true }).fill("E2E Tenant Owner");
+    await signUpPanel.getByPlaceholder("you@company.com", { exact: true }).fill(email);
+    await signUpPanel.getByPlaceholder("Create password", { exact: true }).fill(password);
+    await signUpPanel.getByPlaceholder("Company", { exact: true }).fill(`ALO E2E Org ${suffix}`);
+    await signUpPanel.getByPlaceholder("Industry", { exact: true }).fill("Education");
 
     const [regRes] = await Promise.all([
       page.waitForResponse((r) => r.url().includes("/api/auth/register") && r.request().method() === "POST"),
