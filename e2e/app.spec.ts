@@ -106,12 +106,24 @@ test.describe("ALO Learning Journey E2E", () => {
   test("tenant signs up on /dashboard and navigates real Billing, Social Accounts, and Contact Center flows", async ({
     page,
   }) => {
+    const adminEmail = process.env.PLAYWRIGHT_ADMIN_EMAIL;
+    const adminPassword = process.env.PLAYWRIGHT_ADMIN_PASSWORD;
+    test.skip(!adminEmail || !adminPassword, "PLAYWRIGHT_ADMIN_EMAIL/PASSWORD not set");
+
     const guard = attachErrorGuards(page);
     const suffix = `${Date.now()}-${Math.floor(Math.random() * 10000)}`;
     const email = `e2e-tenant-${suffix}@alolabs.invalid`;
     const password = `E2ePass#${suffix}!`;
 
-    await page.goto("/dashboard", { waitUntil: "networkidle" });
+    // Establish outer admin session before visiting /dashboard (proxy() boundary)
+    await page.goto("/login?callbackUrl=%2Fdashboard", { waitUntil: "networkidle" });
+    await page.fill("#admin-email", adminEmail!);
+    await page.fill("#admin-password", adminPassword!);
+    const loginBtn = page.getByRole("button", { name: /sign in securely/i });
+    await expect(loginBtn).toBeEnabled();
+    await loginBtn.click();
+    await page.waitForURL((url) => url.pathname === "/dashboard", { timeout: 20_000 });
+
     await page.getByRole("tab", { name: "Sign Up" }).click();
 
     const signUpPanel = page.getByRole("tabpanel", { name: "Sign Up" });
