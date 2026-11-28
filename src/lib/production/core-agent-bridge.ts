@@ -24,4 +24,3 @@ export function composeCoreAgentPrompt(agentIds: string[], taskInstructions: str
     taskInstructions,
   ].join("\n\n");
 }
-\n
