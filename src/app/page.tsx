@@ -57,9 +57,10 @@ import AudioStudioView from "@/components/alo/AudioStudioView";
 import AdmissionsCRMView from "@/components/alo/AdmissionsCRMView";
 import PhotoVoiceCloneView from "@/components/alo/PhotoVoiceCloneView";
 import ApiReferenceView from "@/components/alo/ApiReferenceView";
+import ProductionOsView from "@/components/alo/ProductionOsView";
 
 type Section =
-  | "dashboard" | "agents" | "loop" | "growth" | "command" | "seo" | "inkbox" | "topics" | "studio" | "approval" | "rag"
+  | "dashboard" | "agents" | "loop" | "growth" | "command" | "seo" | "inkbox" | "topics" | "studio" | "production-os" | "approval" | "rag"
   | "social" | "analytics" | "comments" | "telegram" | "family" | "family-studio"
   | "history" | "video" | "calendar" | "workflow" | "communications" | "learning" | "backups" | "publishing" | "costs" | "crm"
   | "otp" | "voice-studio" | "asr-studio" | "image-studio" | "human-avatars" | "settings"
@@ -75,6 +76,7 @@ const NAV: { id: Section; label: string; bn: string; icon: React.ReactNode; grou
   { id: "command", label: "Command Center", bn: "কমান্ড", icon: <Terminal className="h-4 w-4" />, group: "Overview" },
   { id: "inkbox", label: "Inkbox Layer", bn: "ইনকবক্স", icon: <Mail className="h-4 w-4" />, group: "Overview" },
   { id: "topics", label: "Topic Ideas", bn: "আইডিয়া", icon: <Lightbulb className="h-4 w-4" />, group: "Pipeline" },
+  { id: "production-os", label: "Production OS", bn: "প্রোডাকশন", icon: <Clapperboard className="h-4 w-4" />, group: "Pipeline" },
   { id: "studio", label: "Content Studio", bn: "স্টুডিও", icon: <Sparkles className="h-4 w-4" />, group: "Pipeline" },
   { id: "approval", label: "Approval Queue", bn: "অনুমোদন", icon: <ClipboardCheck className="h-4 w-4" />, group: "Pipeline" },
   { id: "rag", label: "RAG Knowledge", bn: "জ্ঞান", icon: <BookOpen className="h-4 w-4" />, group: "Pipeline" },
@@ -274,6 +276,7 @@ export default function Home() {
             {section === "crm" && <CrmView />}
             {section === "seo" && <SeoView />}
             {section === "topics" && <TopicsView onPromote={promoteToStudio} />}
+            {section === "production-os" && <ProductionOsView />}
             {section === "studio" && <ContentStudio seed={studioSeed} />}
             {section === "approval" && <ApprovalQueue />}
             {section === "rag" && <RagView />}

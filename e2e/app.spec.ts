@@ -52,6 +52,8 @@ test.describe("ALO Learning Journey E2E", () => {
       "/api/v1/calls",
       "/api/v1/voice-agents",
       "/api/approvals",
+      "/api/production/projects",
+      "/api/production/safety",
     ]) {
       const res = await request.get(path, { maxRedirects: 0 });
       expect(
@@ -100,6 +102,11 @@ test.describe("ALO Learning Journey E2E", () => {
 
     await page.waitForURL((url) => url.pathname === "/", { timeout: 20_000 });
     await expect(page.locator("body")).toContainText(/ALO|আলো/i);
+
+    const prodOsBtn = page.locator("aside").getByRole("button", { name: /Production OS/i });
+    await prodOsBtn.scrollIntoViewIfNeeded();
+    await prodOsBtn.click();
+    await expect(page.getByRole("heading", { name: /Learning Journey Production OS/i })).toBeVisible();
     guard.assertClean();
   });
 
