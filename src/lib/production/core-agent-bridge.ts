@@ -24,23 +24,4 @@ export function composeCoreAgentPrompt(agentIds: string[], taskInstructions: str
     taskInstructions,
   ].join("\n\n");
 }
-
-export function getCoreAgentIdsForProductionStage(): string[] {
-  return [
-    "trend_research",
-    "topic_ideation",
-    "research",
-    "content_writer",
-    "bn_brand_voice",
-    "safety_guardian",
-    "fact_check",
-    "hook_optimizer",
-    "seo",
-    "video_director",
-    "quality_critic",
-    "approval_preparer",
-    "publisher",
-    "analytics",
-    "weekly_learning",
-  ];
-}
+\n
