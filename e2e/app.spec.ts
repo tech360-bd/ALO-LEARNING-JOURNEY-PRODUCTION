@@ -144,7 +144,9 @@ test.describe("ALO Learning Journey E2E", () => {
     const sidebar = page.locator("aside");
 
     // Billing view: opens real Plan Selection dialog instead of placeholder toast
-    await sidebar.getByRole("button", { name: /^Billing$/i }).click();
+    const billingNav = sidebar.getByRole("button", { name: /^Billing$/i });
+    await billingNav.scrollIntoViewIfNeeded();
+    await billingNav.click();
     await expect(page.getByRole("heading", { name: /billing & usage/i })).toBeVisible();
     const planTrigger = page.getByRole("button", { name: /browse plans|change plan/i });
     await expect(planTrigger).toBeVisible();
@@ -153,11 +155,15 @@ test.describe("ALO Learning Journey E2E", () => {
     await page.getByRole("button", { name: "Cancel" }).click();
 
     // Social Accounts view: wizard uses Verify & Connect without fake simulation button
-    await sidebar.getByRole("button", { name: /Social Accounts/i }).click();
+    const socialNav = sidebar.getByRole("button", { name: /Social Accounts/i });
+    await socialNav.scrollIntoViewIfNeeded();
+    await socialNav.click();
     await expect(page.getByText(/Social Accounts/i).first()).toBeVisible();
 
     // Contact Center view: renders dial pad & queue table cleanly
-    await sidebar.getByRole("button", { name: /Contact Center/i }).click();
+    const contactNav = sidebar.getByRole("button", { name: /Contact Center/i });
+    await contactNav.scrollIntoViewIfNeeded();
+    await contactNav.click();
     await expect(page.getByText(/Queued Calls/i)).toBeVisible();
     await expect(page.locator("body")).not.toContainText("Support #1234");
 
