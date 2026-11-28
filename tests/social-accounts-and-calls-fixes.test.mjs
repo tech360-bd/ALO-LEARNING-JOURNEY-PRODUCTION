@@ -55,3 +55,10 @@ test("voice-agents view synthesizes real greeting audio via POST /api/v1/tts", (
   assert.doesNotMatch(src, /Test call simulation started/);
   assert.match(src, /api\.post<[^>]+>\('\/api\/v1\/tts'/);
 });
+
+test("proxy allows public branding/manifest assets so Next.js image optimizer returns 200 instead of 307->500", () => {
+  const src = read("src/proxy.ts");
+  assert.match(src, /"\/kexsio-logo\.png"/);
+  assert.match(src, /"\/icon\.png"/);
+  assert.match(src, /"\/manifest\.json"/);
+});
