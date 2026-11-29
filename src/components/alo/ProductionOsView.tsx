@@ -11,6 +11,7 @@ import {
   Clapperboard, BookOpen, FileText, Video, ShieldCheck, Search, Send,
   TrendingUp, CheckCircle2, AlertTriangle, Plus, Printer, RefreshCw, ExternalLink, Lock,
 } from "lucide-react";
+import GrowthControlTabs from "@/components/alo/GrowthControlTabs";
 
 interface ProjectSummary {
   id: string;
@@ -448,6 +449,15 @@ export default function ProductionOsView() {
           {statusMsg}
         </div>
       )}
+
+      <GrowthControlTabs
+        selectedProjectId={selectedId}
+        selectedProjectTitle={detail?.title}
+        onProjectCreated={async (id) => {
+          await loadProjects();
+          setSelectedId(id);
+        }}
+      />
 
       {/* Project Selector + New Project */}
       <div className="grid gap-4 md:grid-cols-3">
