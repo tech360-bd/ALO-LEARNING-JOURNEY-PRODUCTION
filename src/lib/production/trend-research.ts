@@ -328,6 +328,7 @@ export async function runRealTimeTrendResearch(options?: {
   categories: string[];
   sources: TrendSourceHealth[];
   reports: TopicResearchReport[];
+  risingThemes: string[];
   seasonalThemes: string[];
   contentGaps: string[];
   audienceQuestions: string[];
@@ -646,6 +647,10 @@ export async function runRealTimeTrendResearch(options?: {
 
   reports.sort((a, b) => b.score.finalScore - a.score.finalScore);
 
+  const risingThemes = reports
+    .filter((r) => r.score.classification === "rising" || r.score.classification === "breaking_time_sensitive")
+    .slice(0, 6)
+    .map((r) => r.topicTitle);
   const seasonalThemes = reports
     .filter((r) => r.score.classification === "seasonal" || /season|ramadan|eid|winter|summer|intake|admission|back to school/i.test(r.topicTitle))
     .slice(0, 6)
@@ -661,6 +666,7 @@ export async function runRealTimeTrendResearch(options?: {
     categories,
     sources: sourceHealth,
     reports,
+    risingThemes,
     seasonalThemes,
     contentGaps,
     audienceQuestions,

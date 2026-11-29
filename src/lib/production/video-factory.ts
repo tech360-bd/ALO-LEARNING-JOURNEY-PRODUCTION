@@ -362,6 +362,8 @@ export async function renderLocalEducationalVideo(params: {
       metadataJson: JSON.stringify({
         assetHonestyLabel: "rendered_motion_graphic",
         voiceEngine: speech.engine,
+        subtitleMode,
+        outputChecksum: checksum,
         audioRelPath,
         srtRelPath,
         vttRelPath,
@@ -376,7 +378,12 @@ export async function renderLocalEducationalVideo(params: {
       versionNumber: 1,
       filePath: videoRelPath,
       preset: aspect === "9:16" ? "facebook_reels" : "youtube_landscape",
-      operationsJson: JSON.stringify(["local_voiceover", "hind_siliguri_motion_graphic", "loudnorm", "srt_vtt", "ffprobe_quality_check"]),
+      operationsJson: JSON.stringify({
+        operations: ["local_voiceover", "hind_siliguri_motion_graphic", "loudnorm", "srt_vtt", "ffprobe_quality_check"],
+        subtitleMode,
+        outputChecksum: checksum,
+        ffmpegLog,
+      }),
       ffmpegCommandSummary: `ffmpeg -f lavfi -i color/drawtext -i voiceover.wav (${spec.width}x${spec.height}, ${durationSec}s)`,
       durationSec: quality.durationSec,
       width: quality.width,

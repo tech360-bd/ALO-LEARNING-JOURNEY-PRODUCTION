@@ -3,9 +3,19 @@ import path from "node:path";
 import { db } from "@/lib/db";
 import { evaluatePublishSafetyGate } from "@/lib/production/child-safety";
 import { resolvePlatformCredential } from "@/lib/social/capability-matrix";
-import { uploadYouTubeVideo, setYouTubeThumbnail, fetchYouTubeAnalytics } from "@/lib/social/youtube-adapter";
+import {
+  addVideoToYouTubePlaylist,
+  fetchYouTubeAnalytics,
+  setYouTubeThumbnail,
+  uploadYouTubeVideo,
+} from "@/lib/social/youtube-adapter";
 import { publishFacebookPageVideo, fetchFacebookVideoInsights } from "@/lib/social/facebook-adapter";
-import { publishTikTokVideo, type TikTokPrivacyLevel } from "@/lib/social/tiktok-adapter";
+import {
+  buildManualPublishingPackage,
+  initTikTokInboxDraftUpload,
+  publishTikTokVideo,
+  type TikTokPrivacyLevel,
+} from "@/lib/social/tiktok-adapter";
 
 export async function enqueueProductionJob(params: {
   projectId?: string;
@@ -213,21 +223,34 @@ export async function processPublishingQueueItem(queueItemId: string, companyId?
     companyId
   );
 
+  const meta = safeParseJsonObj(item.metadataJson);
+  const tags = Array.isArray(meta.tags) ? meta.tags.map(String) : [];
+
   if (!cred.configured || !cred.accessToken) {
     const reason =
       cred.reason ||
       `External OAuth connection missing for ${item.platform}. Configure credentials and connect account first.`;
+    const manualPackage = buildManualPublishingPackage({
+      platform: item.platform as "youtube" | "facebook" | "tiktok",
+      title: item.title,
+      caption: item.caption || item.title,
+      tags,
+      videoRelPath: mediaFilePath,
+      reason,
+    });
     await db.publishingQueueItem.update({
       where: { id: item.id },
       data: {
         status: "retry_pending",
         lastError: reason,
+        providerResponseJson: JSON.stringify({ manualPackage }),
       },
     });
     return {
       ok: false,
       status: "blocked_external_setup",
       message: reason,
+      manualPackage,
     };
   }
 
@@ -235,9 +258,6 @@ export async function processPublishingQueueItem(queueItemId: string, companyId?
     where: { id: item.id },
     data: { status: "publishing", retryCount: { increment: 1 } },
   });
-
-  const meta = safeParseJsonObj(item.metadataJson);
-  const tags = Array.isArray(meta.tags) ? meta.tags.map(String) : [];
 
   if (item.platform === "youtube") {
     const res = await uploadYouTubeVideo({
@@ -274,6 +294,15 @@ export async function processPublishingQueueItem(queueItemId: string, companyId?
       }
     }
 
+    let playlistResult: Awaited<ReturnType<typeof addVideoToYouTubePlaylist>> | null = null;
+    if (res.videoId && typeof meta.playlistId === "string" && meta.playlistId.trim()) {
+      playlistResult = await addVideoToYouTubePlaylist({
+        accessToken: cred.accessToken,
+        videoId: res.videoId,
+        playlistId: meta.playlistId.trim(),
+      });
+    }
+
     await db.publishingQueueItem.update({
       where: { id: item.id },
       data: {
@@ -283,7 +312,7 @@ export async function processPublishingQueueItem(queueItemId: string, companyId?
         publishedUrl: res.publishedUrl ?? null,
         publishedAt: new Date(),
         lastError: null,
-        providerResponseJson: JSON.stringify(res),
+        providerResponseJson: JSON.stringify({ ...res, playlistResult }),
       },
     });
     return {
@@ -352,18 +381,50 @@ export async function processPublishingQueueItem(queueItemId: string, companyId?
   });
 
   if (!ttRes.ok) {
+    if (ttRes.httpStatus === 403) {
+      const draftRes = await initTikTokInboxDraftUpload({
+        accessToken: cred.accessToken,
+        filePath: resolvedPath,
+      });
+      if (draftRes.ok) {
+        await db.publishingQueueItem.update({
+          where: { id: item.id },
+          data: {
+            status: "draft_uploaded",
+            providerPostId: draftRes.publishId ?? null,
+            lastError: "Direct Post restricted (unaudited); uploaded to TikTok creator inbox draft for manual review & posting.",
+            providerResponseJson: JSON.stringify({ ttRes, draftRes }),
+          },
+        });
+        return {
+          ok: true,
+          status: "draft_uploaded",
+          remotePostId: draftRes.publishId,
+          message: "Uploaded to TikTok creator inbox draft; complete final publish inside TikTok app.",
+        };
+      }
+    }
+    const manualPackage = buildManualPublishingPackage({
+      platform: "tiktok",
+      title: item.title,
+      caption: item.caption || item.title,
+      tags,
+      videoRelPath: mediaFilePath,
+      reason: ttRes.error ?? "TikTok publish blocked/failed.",
+    });
     await db.publishingQueueItem.update({
       where: { id: item.id },
       data: {
         status: ttRes.httpStatus === 403 ? "pending_review" : "failed",
         lastError: ttRes.error ?? "TikTok publish failed.",
-        providerResponseJson: JSON.stringify(ttRes),
+        providerResponseJson: JSON.stringify({ ttRes, manualPackage }),
       },
     });
     return {
       ok: false,
       status: ttRes.httpStatus === 403 ? "blocked_external_setup" : "failed",
       message: ttRes.error,
+      manualPackage,
     };
   }
 

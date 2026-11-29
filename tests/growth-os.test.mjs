@@ -450,8 +450,18 @@ test("Organic Audience Growth Engine covers 10 parenting/early-learning categori
     assert.ok(Array.isArray(audience.insights));
 
     const trendRun = await runRealTimeTrendResearch({ region: "BD" });
+    assert.ok(Array.isArray(trendRun.risingThemes));
     assert.ok(Array.isArray(trendRun.seasonalThemes));
     assert.ok(Array.isArray(trendRun.contentGaps));
+
+    const persistedVersion = await db.mediaAssetVersion.findUnique({ where: { id: multi.vertical9x16.versionId } });
+    assert.ok(persistedVersion?.operationsJson?.includes(multi.vertical9x16.outputChecksum));
+    assert.ok(persistedVersion?.operationsJson?.includes("ffmpegLog"));
+
+    const jobsSrc = fs.readFileSync(path.join(process.cwd(), "src/lib/production/jobs-and-growth.ts"), "utf8");
+    assert.match(jobsSrc, /addVideoToYouTubePlaylist/);
+    assert.match(jobsSrc, /initTikTokInboxDraftUpload/);
+    assert.match(jobsSrc, /buildManualPublishingPackage/);
   } finally {
     if (prevDbEnv === undefined) delete process.env.ALO_LOCAL_DB_FILE;
     else process.env.ALO_LOCAL_DB_FILE = prevDbEnv;
