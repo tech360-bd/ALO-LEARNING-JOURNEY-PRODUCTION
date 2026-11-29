@@ -185,3 +185,244 @@ export async function resolvePlatformCredential(
     reason: `No active OAuth token configured for ${platform}. Connect the account via Social Connections / OAuth first.`,
   };
 }
+
+export type SocialImplementationStatus =
+  | "catalog_only"
+  | "oauth_not_implemented"
+  | "connected"
+  | "read_only"
+  | "publishing_supported"
+  | "analytics_supported"
+  | "restricted"
+  | "provider_review_required"
+  | "temporarily_unavailable";
+
+export interface ExtendedPlatformCapability {
+  platform: string;
+  label: string;
+  priorityOrder: number;
+  oauthAvailable: boolean;
+  requiredAccountType: string;
+  requiredScopes: string[];
+  appReviewRequired: boolean;
+  publishSupported: boolean;
+  videoUploadSupported: boolean;
+  reelsOrShortsSupported: boolean;
+  analyticsAvailable: boolean;
+  commentsAvailable: boolean;
+  inboxAvailable: boolean;
+  apiQuota: string;
+  knownRestrictions: string;
+  defaultStatus: SocialImplementationStatus;
+}
+
+export const EXTENDED_SOCIAL_MATRIX: ExtendedPlatformCapability[] = [
+  {
+    platform: "facebook",
+    label: "Facebook Pages & Reels",
+    priorityOrder: 1,
+    oauthAvailable: true,
+    requiredAccountType: "Facebook Page with CREATE_CONTENT task",
+    requiredScopes: ["pages_show_list", "pages_read_engagement", "pages_manage_posts", "read_insights"],
+    appReviewRequired: true,
+    publishSupported: true,
+    videoUploadSupported: true,
+    reelsOrShortsSupported: true,
+    analyticsAvailable: true,
+    commentsAvailable: true,
+    inboxAvailable: true,
+    apiQuota: "Graph API Business Use Case rate limits",
+    knownRestrictions: "Personal profiles cannot be published via Graph API; Page token required.",
+    defaultStatus: "provider_review_required",
+  },
+  {
+    platform: "instagram",
+    label: "Instagram Professional & Reels",
+    priorityOrder: 2,
+    oauthAvailable: true,
+    requiredAccountType: "Instagram Business or Creator linked to Facebook Page",
+    requiredScopes: ["instagram_basic", "instagram_content_publish", "instagram_manage_insights"],
+    appReviewRequired: true,
+    publishSupported: true,
+    videoUploadSupported: true,
+    reelsOrShortsSupported: true,
+    analyticsAvailable: true,
+    commentsAvailable: true,
+    inboxAvailable: true,
+    apiQuota: "25–50 API-published posts per 24h",
+    knownRestrictions: "Requires public HTTPS media URL for container fetch + Meta App Review.",
+    defaultStatus: "provider_review_required",
+  },
+  {
+    platform: "youtube",
+    label: "YouTube Shorts & Long-Form",
+    priorityOrder: 3,
+    oauthAvailable: true,
+    requiredAccountType: "Google / YouTube Channel (phone-verified for custom thumbnails)",
+    requiredScopes: ["youtube.readonly", "youtube.upload", "youtube.force-ssl", "yt-analytics.readonly"],
+    appReviewRequired: true,
+    publishSupported: true,
+    videoUploadSupported: true,
+    reelsOrShortsSupported: true,
+    analyticsAvailable: true,
+    commentsAvailable: true,
+    inboxAvailable: false,
+    apiQuota: "10,000 units/day (100 units per videos.insert)",
+    knownRestrictions: "Unaudited apps upload privately until YouTube API audit.",
+    defaultStatus: "provider_review_required",
+  },
+  {
+    platform: "linkedin",
+    label: "LinkedIn Pages & Profiles",
+    priorityOrder: 4,
+    oauthAvailable: true,
+    requiredAccountType: "LinkedIn Member / Organization Admin",
+    requiredScopes: ["r_organization_social", "w_organization_social", "w_member_social"],
+    appReviewRequired: true,
+    publishSupported: false,
+    videoUploadSupported: false,
+    reelsOrShortsSupported: false,
+    analyticsAvailable: false,
+    commentsAvailable: false,
+    inboxAvailable: false,
+    apiQuota: "Marketing Developer Platform approval required",
+    knownRestrictions: "Organization discovery wired in providers.ts; Community Management API review required for page posts.",
+    defaultStatus: "oauth_not_implemented",
+  },
+  {
+    platform: "pinterest",
+    label: "Pinterest",
+    priorityOrder: 5,
+    oauthAvailable: true,
+    requiredAccountType: "Pinterest Business Account",
+    requiredScopes: ["boards:read", "pins:read", "pins:write"],
+    appReviewRequired: true,
+    publishSupported: false,
+    videoUploadSupported: false,
+    reelsOrShortsSupported: false,
+    analyticsAvailable: false,
+    commentsAvailable: false,
+    inboxAvailable: false,
+    apiQuota: "Pinterest API v5 standard tier",
+    knownRestrictions: "Boards discovery supported; pin upload adapter not yet implemented.",
+    defaultStatus: "oauth_not_implemented",
+  },
+  {
+    platform: "x",
+    label: "X (Twitter)",
+    priorityOrder: 6,
+    oauthAvailable: true,
+    requiredAccountType: "X Developer App",
+    requiredScopes: ["tweet.read", "tweet.write", "users.read", "offline.access"],
+    appReviewRequired: false,
+    publishSupported: false,
+    videoUploadSupported: false,
+    reelsOrShortsSupported: false,
+    analyticsAvailable: false,
+    commentsAvailable: false,
+    inboxAvailable: false,
+    apiQuota: "X Free tier heavily restricted (write-only 500 posts/mo, no read analytics)",
+    knownRestrictions: "Read & analytics endpoints require Basic/Pro paid tiers.",
+    defaultStatus: "restricted",
+  },
+  {
+    platform: "tiktok",
+    label: "TikTok",
+    priorityOrder: 7,
+    oauthAvailable: true,
+    requiredAccountType: "TikTok Creator / Business",
+    requiredScopes: ["user.info.basic", "video.upload", "video.publish", "video.list"],
+    appReviewRequired: true,
+    publishSupported: true,
+    videoUploadSupported: true,
+    reelsOrShortsSupported: true,
+    analyticsAvailable: true,
+    commentsAvailable: false,
+    inboxAvailable: false,
+    apiQuota: "Unaudited client capped at SELF_ONLY & 5 users/24h",
+    knownRestrictions: "Requires TikTok API Client Audit (TIKTOK_CLIENT_AUDITED=true) for public visibility.",
+    defaultStatus: "provider_review_required",
+  },
+  {
+    platform: "threads",
+    label: "Threads",
+    priorityOrder: 8,
+    oauthAvailable: false,
+    requiredAccountType: "Threads Professional Profile",
+    requiredScopes: ["threads_basic", "threads_content_publish"],
+    appReviewRequired: true,
+    publishSupported: false,
+    videoUploadSupported: false,
+    reelsOrShortsSupported: false,
+    analyticsAvailable: false,
+    commentsAvailable: false,
+    inboxAvailable: false,
+    apiQuota: "Threads API 250 posts/24h",
+    knownRestrictions: "Catalog entry only; Threads OAuth flow not implemented yet.",
+    defaultStatus: "catalog_only",
+  },
+  {
+    platform: "telegram",
+    label: "Telegram Bot & Channels",
+    priorityOrder: 9,
+    oauthAvailable: false,
+    requiredAccountType: "Telegram Bot Token + Channel Admin",
+    requiredScopes: ["bot_token"],
+    appReviewRequired: false,
+    publishSupported: true,
+    videoUploadSupported: false,
+    reelsOrShortsSupported: false,
+    analyticsAvailable: false,
+    commentsAvailable: false,
+    inboxAvailable: true,
+    apiQuota: "30 messages/sec",
+    knownRestrictions: "Uses Bot API token via TELEGRAM_BOT_TOKEN (no OAuth).",
+    defaultStatus: "oauth_not_implemented",
+  },
+];
+
+export async function getFullSocialCapabilityReport(companyId?: string) {
+  const [integrations, socialAccounts] = await Promise.all([
+    db.integration.findMany({
+      where: companyId ? { companyId } : {},
+      select: { provider: true, status: true, lastValidatedAt: true },
+    }),
+    db.socialAccount.findMany({
+      where: companyId ? { companyId } : {},
+      select: { platform: true, accountName: true, status: true, lastSyncedAt: true },
+    }),
+  ]);
+
+  const checkedAt = new Date().toISOString();
+  return EXTENDED_SOCIAL_MATRIX.map((entry) => {
+    const providerMatch =
+      entry.platform === "facebook" || entry.platform === "instagram"
+        ? integrations.find((i) => i.provider === "meta" && i.status === "connected")
+        : entry.platform === "youtube"
+        ? integrations.find((i) => (i.provider === "youtube" || i.provider === "google") && i.status === "connected")
+        : integrations.find((i) => i.provider === entry.platform && i.status === "connected");
+
+    const acctMatch = socialAccounts.find(
+      (a) => a.platform.toLowerCase() === entry.platform.toLowerCase() && a.status === "active"
+    );
+
+    const telegramConfigured = entry.platform === "telegram" && Boolean(process.env.TELEGRAM_BOT_TOKEN);
+    const connected = Boolean(providerMatch || acctMatch || telegramConfigured);
+
+    let status: SocialImplementationStatus = entry.defaultStatus;
+    if (connected) {
+      status = entry.analyticsAvailable && entry.publishSupported
+        ? "publishing_supported"
+        : "connected";
+    }
+
+    return {
+      ...entry,
+      connected,
+      accountName: acctMatch?.accountName ?? null,
+      status,
+      lastTestedAt: (providerMatch?.lastValidatedAt ?? acctMatch?.lastSyncedAt)?.toISOString() ?? null,
+      checkedAt,
+    };
+  });
+}

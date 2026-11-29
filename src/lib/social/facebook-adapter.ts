@@ -152,3 +152,53 @@ export async function fetchFacebookVideoInsights(params: {
     return { ok: false, httpStatus: 0, error: err instanceof Error ? err.message : "Facebook Insights request failed" };
   }
 }
+
+export async function publishInstagramReel(params: {
+  pageAccessToken: string;
+  igUserId: string;
+  publicVideoUrl: string;
+  caption: string;
+}): Promise<FacebookPublishResult> {
+  try {
+    const createUrl = new URL(`https://graph.facebook.com/v26.0/${encodeURIComponent(params.igUserId)}/media`);
+    createUrl.searchParams.set("media_type", "REELS");
+    createUrl.searchParams.set("video_url", params.publicVideoUrl);
+    createUrl.searchParams.set("caption", params.caption.slice(0, 2200));
+    createUrl.searchParams.set("access_token", params.pageAccessToken);
+
+    const createRes = await fetch(createUrl.toString(), {
+      method: "POST",
+      redirect: "error",
+      signal: AbortSignal.timeout(20_000),
+    });
+    if (!createRes.ok) {
+      return { ok: false, httpStatus: createRes.status, error: `Instagram Reel container failed (HTTP ${createRes.status})` };
+    }
+    const created = (await createRes.json()) as { id?: string };
+    if (!created.id) {
+      return { ok: false, httpStatus: createRes.status, error: "Instagram Reel container returned no creation_id" };
+    }
+
+    const publishUrl = new URL(`https://graph.facebook.com/v26.0/${encodeURIComponent(params.igUserId)}/media_publish`);
+    publishUrl.searchParams.set("creation_id", created.id);
+    publishUrl.searchParams.set("access_token", params.pageAccessToken);
+
+    const pubRes = await fetch(publishUrl.toString(), {
+      method: "POST",
+      redirect: "error",
+      signal: AbortSignal.timeout(30_000),
+    });
+    if (!pubRes.ok) {
+      return { ok: false, httpStatus: pubRes.status, error: `Instagram Reel publish failed (HTTP ${pubRes.status})` };
+    }
+    const published = (await pubRes.json()) as { id?: string };
+    return {
+      ok: true,
+      videoId: published.id || created.id,
+      publishedUrl: published.id ? `https://www.instagram.com/reel/${encodeURIComponent(published.id)}/` : undefined,
+      httpStatus: pubRes.status,
+    };
+  } catch (err) {
+    return { ok: false, httpStatus: 0, error: err instanceof Error ? err.message : "Instagram Reel publish failed" };
+  }
+}

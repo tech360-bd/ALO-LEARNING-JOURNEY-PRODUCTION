@@ -528,3 +528,139 @@ function safeParseJsonObj(raw: string | null | undefined): Record<string, unknow
     return {};
   }
 }
+
+export async function dispatchNextProductionJob(): Promise<{
+  claimed: boolean;
+  jobId?: string;
+  jobType?: string;
+  status?: string;
+  error?: string;
+}> {
+  const job = await claimNextProductionJob(180);
+  if (!job) return { claimed: false };
+
+  const history = (() => {
+    try {
+      const h = JSON.parse(job.auditHistoryJson || "[]");
+      return Array.isArray(h) ? h : [];
+    } catch {
+      return [];
+    }
+  })();
+
+  const appendEvent = (event: string, detail?: string) =>
+    JSON.stringify([...history, { ts: new Date().toISOString(), event, detail }]);
+
+  try {
+    const payload = safeParseJsonObj(job.payloadJson);
+    let result: unknown = { executed: true };
+
+    if (job.jobType === "publish" && job.targetId) {
+      result = await processPublishingQueueItem(
+        job.targetId,
+        typeof payload.companyId === "string" ? payload.companyId : undefined
+      );
+    } else if (job.jobType === "analytics_sync" && typeof payload.platform === "string") {
+      result = await syncPlatformAnalytics({
+        projectId: job.projectId ?? undefined,
+        publishingItemId: job.targetId ?? undefined,
+        platform: payload.platform as "youtube" | "facebook" | "tiktok",
+        remoteVideoId: typeof payload.remoteVideoId === "string" ? payload.remoteVideoId : undefined,
+      });
+    } else {
+      result = { acknowledged: true, jobType: job.jobType, targetId: job.targetId };
+    }
+
+    await db.productionJob.update({
+      where: { id: job.id },
+      data: {
+        status: "completed",
+        progress: 100,
+        lockToken: null,
+        lockedUntil: null,
+        resultJson: JSON.stringify(result),
+        auditHistoryJson: appendEvent("completed"),
+        finishedAt: new Date(),
+      },
+    });
+    return { claimed: true, jobId: job.id, jobType: job.jobType, status: "completed" };
+  } catch (err) {
+    const message = err instanceof Error ? err.message : "Job execution error";
+    const willRetry = job.retryCount < job.maxRetries;
+    await db.productionJob.update({
+      where: { id: job.id },
+      data: {
+        status: willRetry ? "retry_pending" : "failed",
+        lockToken: null,
+        lockedUntil: null,
+        errorDetail: message,
+        auditHistoryJson: appendEvent(willRetry ? "retry_pending" : "dead_letter_failed", message),
+        finishedAt: willRetry ? null : new Date(),
+      },
+    });
+    return {
+      claimed: true,
+      jobId: job.id,
+      jobType: job.jobType,
+      status: willRetry ? "retry_pending" : "failed",
+      error: message,
+    };
+  }
+}
+
+export async function generateGrowthControlSummary() {
+  const now = new Date().toISOString();
+  const [
+    researchedToday,
+    highPotentialPending,
+    scriptsGenerated,
+    videosRendered,
+    awaitingApproval,
+    scheduledOrPublished,
+    failedJobs,
+    analytics,
+    seoRecords,
+  ] = await Promise.all([
+    db.contentOpportunityScore.count({
+      where: { createdAt: { gte: new Date(new Date().setHours(0, 0, 0, 0)) } },
+    }).catch(() => 0),
+    db.contentOpportunityScore.count({ where: { approved: false, finalScore: { gte: 65 } } }).catch(() => 0),
+    db.productionScript.count().catch(() => 0),
+    db.productionMediaAsset.count({ where: { processingStatus: "ready" } }).catch(() => 0),
+    db.childSafetyReview.count({ where: { status: "pending" } }).catch(() => 0),
+    db.publishingQueueItem.count({ where: { status: { in: ["scheduled", "published"] } } }).catch(() => 0),
+    db.publishingQueueItem.count({ where: { status: { in: ["failed", "retry_pending"] } } }).catch(() => 0),
+    db.platformAnalyticsRecord.findMany({ orderBy: { syncedAt: "desc" }, take: 30 }).catch(() => []),
+    db.videoSeoRecord.findMany({ orderBy: { updatedAt: "desc" }, take: 20 }).catch(() => []),
+  ]);
+
+  const fbReels = analytics.filter((a) => a.platform === "facebook");
+  const ytShorts = analytics.filter((a) => a.platform === "youtube");
+  const growthRecs = await generateOrganicGrowthRecommendations();
+
+  return {
+    collectedAt: now,
+    dataSource: "prisma_production_tables",
+    metrics: {
+      researchedToday,
+      highPotentialPending,
+      scriptsGenerated,
+      videosRendered,
+      awaitingApproval,
+      scheduledOrPublished,
+      failedPublishingJobs: failedJobs,
+      facebookReelsViews: fbReels.reduce((s, r) => s + r.views, 0),
+      facebookReelsReach: fbReels.reduce((s, r) => s + r.reach, 0),
+      youtubeViews: ytShorts.reduce((s, r) => s + r.views, 0),
+      avgSeoScore: seoRecords.length
+        ? Math.round(seoRecords.reduce((s, r) => s + r.totalScore, 0) / seoRecords.length)
+        : 0,
+      analyticsSnapshotsCount: analytics.length,
+    },
+    recommendations: growthRecs.recommendations,
+    honestyNote:
+      analytics.length === 0
+        ? "Zero live platform analytics snapshots collected yet (source: Prisma PlatformAnalyticsRecord). Connect OAuth & sync to populate reach, watch time, and retention."
+        : `Computed strictly from ${analytics.length} recorded PlatformAnalyticsRecord row(s).`,
+  };
+}
