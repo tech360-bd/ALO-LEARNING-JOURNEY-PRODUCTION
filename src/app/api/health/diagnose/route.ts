@@ -169,10 +169,7 @@ export async function GET() {
     return NextResponse.json(
       {
         error: status === 503 ? "authentication_not_configured" : "unauthorized",
-        message:
-          status === 503
-            ? "Admin authentication is not configured, so this diagnostic is the only unauthenticated route: set NEXTAUTH_SECRET, ADMIN_EMAIL and ADMIN_PASSWORD_HASH."
-            : "Sign in as the administrator to run server diagnostics.",
+        message: "Sign in as the administrator to run server diagnostics.",
       },
       { status, headers: { "Cache-Control": "no-store" } },
     );

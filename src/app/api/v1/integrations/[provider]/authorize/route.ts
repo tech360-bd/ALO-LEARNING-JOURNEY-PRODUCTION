@@ -88,6 +88,11 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
     authorizeUrl.searchParams.set('code_challenge', codeChallenge);
     authorizeUrl.searchParams.set('code_challenge_method', 'S256');
   }
+  if (provider.authorizeUrl?.includes('accounts.google.com')) {
+    authorizeUrl.searchParams.set('access_type', 'offline');
+    authorizeUrl.searchParams.set('prompt', 'consent');
+    authorizeUrl.searchParams.set('include_granted_scopes', 'true');
+  }
 
   // Create a pending Integration row so the agent can poll its status
   await db.integration.upsert({

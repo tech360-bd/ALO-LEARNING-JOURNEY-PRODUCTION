@@ -1,8 +1,69 @@
+import type { Metadata } from "next";
 import { notFound } from "next/navigation";
 import Link from "next/link";
 import { db } from "@/lib/db";
 
 export const dynamic = "force-dynamic";
+
+const SITE_URL = (process.env.NEXT_PUBLIC_SITE_URL || "https://learn.alolabs.net").replace(/\/+$/, "");
+
+function toTopicSlug(category: string): string {
+  return category
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, "-")
+    .replace(/^-+|-+$/g, "") || "early-learning";
+}
+
+function safeParseTitleDesc(seo: { youtubeMetaJson: string | null }, fallbackTitle: string, fallbackDesc: string) {
+  let youtubeMeta: { title?: string; description?: string } = {};
+  try {
+    youtubeMeta = JSON.parse(seo.youtubeMetaJson || "{}") as { title?: string; description?: string };
+  } catch {
+    youtubeMeta = {};
+  }
+  return {
+    title: youtubeMeta.title || fallbackTitle,
+    description: youtubeMeta.description || fallbackDesc,
+  };
+}
+
+export async function generateMetadata({ params }: { params: Promise<{ slug: string }> }): Promise<Metadata> {
+  const { slug } = await params;
+  const seo = await db.videoSeoRecord.findUnique({
+    where: { watchSlug: slug },
+    include: {
+      project: {
+        include: {
+          safetyReviews: { orderBy: { updatedAt: "desc" }, take: 1 },
+        },
+      },
+    },
+  });
+  const safetyApproved = seo?.project?.safetyReviews[0]?.status === "approved";
+  if (!seo || !seo.isPublic || !safetyApproved) {
+    return { title: "Lesson Not Available | ALO Learning Journey", robots: { index: false, follow: false } };
+  }
+  const project = seo.project;
+  const { title, description } = safeParseTitleDesc(
+    seo,
+    project.title,
+    project.description || project.learningObjective || ""
+  );
+  const canonicalUrl = `${SITE_URL}/watch/${slug}`;
+  return {
+    title: `${title} | ALO Learning Journey`,
+    description: description.slice(0, 160),
+    alternates: { canonical: canonicalUrl },
+    openGraph: {
+      title,
+      description: description.slice(0, 200),
+      url: canonicalUrl,
+      type: "video.other",
+      locale: project.language === "bn" ? "bn_BD" : "en_US",
+      siteName: "ALO Learning Journey",
+    },
+  };
+}
 
 export default async function PublicWatchPage({ params }: { params: Promise<{ slug: string }> }) {
   const { slug } = await params;
@@ -29,33 +90,58 @@ export default async function PublicWatchPage({ params }: { params: Promise<{ sl
 
   const project = seo.project;
   const transcript = project.mediaAssets[0]?.transcripts[0];
-  let youtubeMeta: { title?: string; description?: string } = {};
-  try {
-    youtubeMeta = JSON.parse(seo.youtubeMetaJson || "{}") as { title?: string; description?: string };
-  } catch {
-    youtubeMeta = {};
-  }
-
-  const title = youtubeMeta.title || project.title;
-  const description = youtubeMeta.description || project.description || project.learningObjective || "";
+  const { title, description } = safeParseTitleDesc(
+    seo,
+    project.title,
+    project.description || project.learningObjective || ""
+  );
+  const topicSlug = toTopicSlug(project.category);
+  const canonicalUrl = `${SITE_URL}/watch/${slug}`;
+  const breadcrumbJsonLd = {
+    "@context": "https://schema.org",
+    "@type": "BreadcrumbList",
+    itemListElement: [
+      { "@type": "ListItem", position: 1, name: "Home", item: SITE_URL },
+      { "@type": "ListItem", position: 2, name: project.category, item: `${SITE_URL}/topics/${topicSlug}` },
+      { "@type": "ListItem", position: 3, name: title, item: canonicalUrl },
+    ],
+  };
 
   return (
-    <main className="min-h-screen bg-slate-950 text-slate-100 px-4 py-10">
+    <main className="min-h-screen bg-slate-950 text-slate-100 px-4 py-10" lang={project.language === "bn" ? "bn" : "en"}>
       {seo.jsonLdString && (
         <script
           type="application/ld+json"
           dangerouslySetInnerHTML={{ __html: seo.jsonLdString }}
         />
       )}
+      <script
+        type="application/ld+json"
+        dangerouslySetInnerHTML={{ __html: JSON.stringify(breadcrumbJsonLd) }}
+      />
 
       <div className="mx-auto max-w-4xl space-y-8">
+        <nav aria-label="Breadcrumb" className="text-xs text-slate-400 flex flex-wrap items-center gap-2">
+          <Link href="/" className="hover:text-white">Home</Link>
+          <span>/</span>
+          <Link href={`/topics/${topicSlug}`} className="hover:text-white">{project.category}</Link>
+          <span>/</span>
+          <span className="text-slate-200">{title}</span>
+        </nav>
+
         <header className="space-y-3 border-b border-slate-800 pb-6">
           <div className="flex flex-wrap items-center gap-2 text-xs text-emerald-300">
             <span className="rounded-full bg-emerald-950/80 border border-emerald-700/60 px-3 py-1">
               Learning Journey · Ages {project.ageSuitability}
             </span>
+            <Link
+              href={`/topics/${topicSlug}`}
+              className="rounded-full bg-slate-900 border border-slate-700 px-3 py-1 hover:border-slate-500"
+            >
+              Topic: {project.category}
+            </Link>
             <span className="rounded-full bg-slate-900 border border-slate-700 px-3 py-1">
-              Category: {project.category}
+              Language: {project.language === "bn" ? "Bengali (bn)" : "English (en)"}
             </span>
             <span className="rounded-full bg-slate-900 border border-slate-700 px-3 py-1">
               Safety &amp; Guardian Verified
@@ -112,8 +198,14 @@ export default async function PublicWatchPage({ params }: { params: Promise<{ sl
 
         {transcript?.fullText && (
           <section className="rounded-2xl border border-slate-800 bg-slate-900/60 p-6 space-y-3">
-            <h2 className="text-lg font-semibold text-white">Reviewed Transcript</h2>
+            <h2 className="text-lg font-semibold text-white">Reviewed Transcript &amp; Captions</h2>
             <p className="whitespace-pre-line text-sm leading-relaxed text-slate-300">{transcript.fullText}</p>
+            {transcript.vttContent && (
+              <details className="text-xs text-slate-400 pt-2">
+                <summary className="cursor-pointer hover:text-slate-200">View accessible WebVTT caption cues</summary>
+                <pre className="mt-2 max-h-48 overflow-auto rounded-lg bg-slate-950 p-3 text-slate-300">{transcript.vttContent}</pre>
+              </details>
+            )}
           </section>
         )}
 
@@ -142,11 +234,19 @@ export default async function PublicWatchPage({ params }: { params: Promise<{ sl
           </section>
         )}
 
-        <footer className="pt-4 text-xs text-slate-500 flex justify-between">
+        <footer className="pt-4 text-xs text-slate-500 flex flex-wrap justify-between gap-2">
           <span>Original educational video by Learning Journey · Real family presenters</span>
-          <Link href="/" className="text-slate-400 hover:text-white">
-            Learning Journey Home
-          </Link>
+          <div className="flex gap-4">
+            <Link href={`/topics/${topicSlug}`} className="text-slate-400 hover:text-white">
+              More in {project.category}
+            </Link>
+            <Link href="/contact" className="text-slate-400 hover:text-white">
+              Parent Updates &amp; Contact
+            </Link>
+            <Link href="/" className="text-slate-400 hover:text-white">
+              Learning Journey Home
+            </Link>
+          </div>
         </footer>
       </div>
     </main>

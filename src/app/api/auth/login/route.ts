@@ -11,6 +11,9 @@ export async function POST(req: NextRequest) {
     if (typeof email !== 'string' || !email || typeof password !== 'string' || !password) {
       return NextResponse.json({ error: 'Email and password required' }, { status: 400 });
     }
+    if (!rateLimiter(`mos-login:${email.trim().toLowerCase()}`, { maxRequests: 10, windowMs: 15 * 60 * 1000 }).allowed) {
+      return NextResponse.json({ error: 'Too many sign-in attempts. Try again later.' }, { status: 429 });
+    }
 
     const user = await db.user.findUnique({ where: { email }, include: { mfaSecret: true } });
     if (!user || !user.isActive) {

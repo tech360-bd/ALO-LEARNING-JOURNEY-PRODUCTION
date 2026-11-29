@@ -403,22 +403,26 @@ export async function syncPlatformAnalytics(params: {
     const res = await fetchYouTubeAnalytics({ accessToken: cred.accessToken, startDate: start, endDate: today });
     if (!res.ok || !res.metrics) return { ok: false, status: "failed", message: res.error };
 
-    const record = await db.platformAnalyticsRecord.create({
-      data: {
-        projectId: params.projectId ?? null,
-        publishingItemId: params.publishingItemId ?? null,
-        platform: "youtube",
-        externalPostId: params.remoteVideoId ?? "channel:MINE",
-        dataSource: "youtube_analytics_api",
-        views: res.metrics.views,
-        watchTimeSec: res.metrics.watchTimeSec,
-        avgViewDurationSec: res.metrics.avgViewDurationSec,
-        retentionPct: res.metrics.retentionPct,
-        followerDelta: res.metrics.followerDelta,
-        trafficSourcesJson: JSON.stringify(res.metrics),
-      },
-    });
-    return { ok: true, status: "synced", record };
+    return {
+      ok: true,
+      status: "synced",
+      record: await db.platformAnalyticsRecord.create({
+        data: {
+          projectId: params.projectId ?? null,
+          publishingItemId: params.publishingItemId ?? null,
+          platform: "youtube",
+          externalPostId: params.remoteVideoId ?? "channel:MINE",
+          dataSource: "youtube_analytics_api",
+          views: res.metrics.views,
+          watchTimeSec: res.metrics.watchTimeSec,
+          avgViewDurationSec: res.metrics.avgViewDurationSec,
+          retentionPct: res.metrics.retentionPct,
+          shares: res.metrics.shares ?? 0,
+          followerDelta: res.metrics.followerDelta,
+          trafficSourcesJson: JSON.stringify(res.metrics),
+        },
+      }),
+    };
   }
 
   if (params.platform === "facebook" && params.remoteVideoId) {
@@ -527,4 +531,365 @@ function safeParseJsonObj(raw: string | null | undefined): Record<string, unknow
   } catch {
     return {};
   }
+}
+
+export async function dispatchNextProductionJob(): Promise<{
+  claimed: boolean;
+  jobId?: string;
+  jobType?: string;
+  status?: string;
+  error?: string;
+}> {
+  const job = await claimNextProductionJob(180);
+  if (!job) return { claimed: false };
+
+  const history = (() => {
+    try {
+      const h = JSON.parse(job.auditHistoryJson || "[]");
+      return Array.isArray(h) ? h : [];
+    } catch {
+      return [];
+    }
+  })();
+
+  const appendEvent = (event: string, detail?: string) =>
+    JSON.stringify([...history, { ts: new Date().toISOString(), event, detail }]);
+
+  try {
+    const payload = safeParseJsonObj(job.payloadJson);
+    let result: unknown = { executed: true };
+
+    if (job.jobType === "publish" && job.targetId) {
+      result = await processPublishingQueueItem(
+        job.targetId,
+        typeof payload.companyId === "string" ? payload.companyId : undefined
+      );
+    } else if (job.jobType === "analytics_sync" && typeof payload.platform === "string") {
+      result = await syncPlatformAnalytics({
+        projectId: job.projectId ?? undefined,
+        publishingItemId: job.targetId ?? undefined,
+        platform: payload.platform as "youtube" | "facebook" | "tiktok",
+        remoteVideoId: typeof payload.remoteVideoId === "string" ? payload.remoteVideoId : undefined,
+      });
+    } else {
+      result = { acknowledged: true, jobType: job.jobType, targetId: job.targetId };
+    }
+
+    await db.productionJob.update({
+      where: { id: job.id },
+      data: {
+        status: "completed",
+        progress: 100,
+        lockToken: null,
+        lockedUntil: null,
+        resultJson: JSON.stringify(result),
+        auditHistoryJson: appendEvent("completed"),
+        finishedAt: new Date(),
+      },
+    });
+    return { claimed: true, jobId: job.id, jobType: job.jobType, status: "completed" };
+  } catch (err) {
+    const message = err instanceof Error ? err.message : "Job execution error";
+    const willRetry = job.retryCount < job.maxRetries;
+    await db.productionJob.update({
+      where: { id: job.id },
+      data: {
+        status: willRetry ? "retry_pending" : "failed",
+        lockToken: null,
+        lockedUntil: null,
+        errorDetail: message,
+        auditHistoryJson: appendEvent(willRetry ? "retry_pending" : "dead_letter_failed", message),
+        finishedAt: willRetry ? null : new Date(),
+      },
+    });
+    return {
+      claimed: true,
+      jobId: job.id,
+      jobType: job.jobType,
+      status: willRetry ? "retry_pending" : "failed",
+      error: message,
+    };
+  }
+}
+
+export async function cancelProductionJob(jobId: string, reason = "Cancelled by operator") {
+  const existing = await db.productionJob.findUnique({ where: { id: jobId } });
+  if (!existing) throw new Error("ProductionJob not found");
+  if (existing.status === "completed" || existing.status === "cancelled") {
+    return existing;
+  }
+
+  const history = (() => {
+    try {
+      const h = JSON.parse(existing.auditHistoryJson || "[]");
+      return Array.isArray(h) ? h : [];
+    } catch {
+      return [];
+    }
+  })();
+
+  return db.productionJob.update({
+    where: { id: jobId },
+    data: {
+      status: "cancelled",
+      lockToken: null,
+      lockedUntil: null,
+      errorDetail: reason,
+      auditHistoryJson: JSON.stringify([
+        ...history,
+        { ts: new Date().toISOString(), event: "cancelled", detail: reason },
+      ]),
+      finishedAt: new Date(),
+    },
+  });
+}
+
+export async function listProductionJobs(filters?: {
+  search?: string;
+  status?: string;
+  days?: number;
+  limit?: number;
+}) {
+  const since =
+    filters?.days && filters.days > 0
+      ? new Date(Date.now() - filters.days * 86_400_000)
+      : undefined;
+
+  const jobs = await db.productionJob.findMany({
+    where: {
+      ...(filters?.status && filters.status !== "all" ? { status: filters.status } : {}),
+      ...(since ? { createdAt: { gte: since } } : {}),
+    },
+    orderBy: { createdAt: "desc" },
+    take: Math.min(100, Math.max(1, filters?.limit ?? 30)),
+  });
+
+  const q = filters?.search?.trim().toLowerCase();
+  if (!q) return jobs;
+  return jobs.filter((job) =>
+    `${job.id} ${job.jobType} ${job.status} ${job.errorDetail ?? ""} ${job.payloadJson ?? ""}`
+      .toLowerCase()
+      .includes(q)
+  );
+}
+
+export async function generateGrowthControlSummary() {
+  const now = new Date().toISOString();
+  const [
+    researchedToday,
+    highPotentialPending,
+    scriptsGenerated,
+    videosRendered,
+    awaitingApproval,
+    scheduledOrPublished,
+    failedJobs,
+    analytics,
+    seoRecords,
+  ] = await Promise.all([
+    db.contentOpportunityScore.count({
+      where: { createdAt: { gte: new Date(new Date().setHours(0, 0, 0, 0)) } },
+    }).catch(() => 0),
+    db.contentOpportunityScore.count({ where: { approved: false, finalScore: { gte: 65 } } }).catch(() => 0),
+    db.productionScript.count().catch(() => 0),
+    db.productionMediaAsset.count({ where: { processingStatus: "ready" } }).catch(() => 0),
+    db.childSafetyReview.count({ where: { status: "pending" } }).catch(() => 0),
+    db.publishingQueueItem.count({ where: { status: { in: ["scheduled", "published"] } } }).catch(() => 0),
+    db.publishingQueueItem.count({ where: { status: { in: ["failed", "retry_pending"] } } }).catch(() => 0),
+    db.platformAnalyticsRecord.findMany({ orderBy: { syncedAt: "desc" }, take: 30 }).catch(() => []),
+    db.videoSeoRecord.findMany({ orderBy: { updatedAt: "desc" }, take: 20 }).catch(() => []),
+  ]);
+
+  const fbReels = analytics.filter((a) => a.platform === "facebook");
+  const ytShorts = analytics.filter((a) => a.platform === "youtube");
+  const growthRecs = await generateOrganicGrowthRecommendations();
+
+  return {
+    collectedAt: now,
+    dataSource: "prisma_production_tables",
+    metrics: {
+      researchedToday,
+      highPotentialPending,
+      scriptsGenerated,
+      videosRendered,
+      awaitingApproval,
+      scheduledOrPublished,
+      failedPublishingJobs: failedJobs,
+      facebookReelsViews: fbReels.reduce((s, r) => s + r.views, 0),
+      facebookReelsReach: fbReels.reduce((s, r) => s + r.reach, 0),
+      youtubeViews: ytShorts.reduce((s, r) => s + r.views, 0),
+      avgSeoScore: seoRecords.length
+        ? Math.round(seoRecords.reduce((s, r) => s + r.totalScore, 0) / seoRecords.length)
+        : 0,
+      analyticsSnapshotsCount: analytics.length,
+    },
+    recommendations: growthRecs.recommendations,
+    honestyNote:
+      analytics.length === 0
+        ? "Zero live platform analytics snapshots collected yet (source: Prisma PlatformAnalyticsRecord). Connect OAuth & sync to populate reach, watch time, and retention."
+        : `Computed strictly from ${analytics.length} recorded PlatformAnalyticsRecord row(s).`,
+  };
+}
+
+export async function getPublishingCalendar(params?: { days?: number; timeZone?: string }) {
+  const days = Math.max(1, Math.min(60, params?.days ?? 14));
+  const timeZone = params?.timeZone || "Asia/Dhaka";
+  const now = new Date();
+  const windowEnd = new Date(now.getTime() + days * 86400_000);
+
+  const items = await db.publishingQueueItem.findMany({
+    where: {
+      OR: [
+        { scheduledAt: { gte: new Date(now.getTime() - 7 * 86400_000), lte: windowEnd } },
+        { scheduledAt: null },
+      ],
+    },
+    include: { project: { select: { title: true, language: true, ageSuitability: true, reviewStatus: true } } },
+    orderBy: [{ scheduledAt: "asc" }, { createdAt: "desc" }],
+    take: 100,
+  });
+
+  const duplicateKeys = new Set<string>();
+  const calendarEntries = items.map((item) => {
+    const dt = item.scheduledAt || item.publishedAt || item.createdAt;
+    const localDate = new Intl.DateTimeFormat("en-CA", { timeZone, year: "numeric", month: "2-digit", day: "2-digit" }).format(dt);
+    const dedupKey = `${item.projectId}:${item.platform}:${localDate}`;
+    const hasPotentialDuplicate = duplicateKeys.has(dedupKey);
+    duplicateKeys.add(dedupKey);
+    return {
+      id: item.id,
+      projectId: item.projectId,
+      projectTitle: item.project?.title ?? "Untitled",
+      platform: item.platform,
+      status: item.status,
+      humanApprovalRequired: item.status !== "published",
+      retryCount: item.retryCount,
+      maxRetries: item.maxRetries,
+      lastError: item.lastError,
+      localDate,
+      scheduledAtIso: item.scheduledAt?.toISOString() ?? null,
+      publishedAtIso: item.publishedAt?.toISOString() ?? null,
+      hasPotentialDuplicate,
+    };
+  });
+
+  return {
+    timeZone,
+    windowDays: days,
+    entries: calendarEntries,
+    suggestedScheduleNote: "Suggested Dhaka-evening (19:30 Asia/Dhaka) & weekend-morning slots are planning aids only and never guarantee organic reach.",
+  };
+}
+
+export async function buildAudienceRetentionIntelligence() {
+  const [records, projects] = await Promise.all([
+    db.platformAnalyticsRecord.findMany({ orderBy: { syncedAt: "desc" }, take: 100 }),
+    db.productionProject.findMany({
+      select: { id: true, title: true, category: true, format: true, language: true },
+      take: 100,
+    }),
+  ]);
+
+  const projectMap = new Map(projects.map((p) => [p.id, p]));
+  const platforms = ["youtube", "facebook", "tiktok"] as const;
+
+  const platformSummary = platforms.map((platform) => {
+    const rows = records.filter((r) => r.platform === platform);
+    if (rows.length === 0) {
+      return {
+        platform,
+        dataStatus: "NOT_AVAILABLE" as const,
+        snapshots: 0,
+        views: "NOT_AVAILABLE" as const,
+        avgViewDurationSec: "NOT_AVAILABLE" as const,
+        retentionPct: "NOT_AVAILABLE" as const,
+        shares: "NOT_AVAILABLE" as const,
+        followerDelta: "NOT_AVAILABLE" as const,
+      };
+    }
+    const avgRetention = Number((rows.reduce((s, r) => s + r.retentionPct, 0) / rows.length).toFixed(2));
+    const avgDuration = Number((rows.reduce((s, r) => s + r.avgViewDurationSec, 0) / rows.length).toFixed(1));
+    return {
+      platform,
+      dataStatus: "VERIFIED_API" as const,
+      snapshots: rows.length,
+      views: rows.reduce((s, r) => s + r.views, 0),
+      avgViewDurationSec: avgDuration,
+      retentionPct: avgRetention,
+      shares: rows.reduce((s, r) => s + r.shares, 0),
+      followerDelta: rows.reduce((s, r) => s + r.followerDelta, 0),
+    };
+  });
+
+  const topicScores = new Map<string, { views: number; retentionSum: number; count: number; format: string }>();
+  for (const r of records) {
+    const p = r.projectId ? projectMap.get(r.projectId) : null;
+    const key = p?.category || "general";
+    const cur = topicScores.get(key) || { views: 0, retentionSum: 0, count: 0, format: p?.format || "short" };
+    cur.views += r.views;
+    cur.retentionSum += r.retentionPct;
+    cur.count += 1;
+    topicScores.set(key, cur);
+  }
+
+  const strongestTopics = Array.from(topicScores.entries())
+    .map(([category, v]) => ({
+      category,
+      format: v.format,
+      totalViews: v.views,
+      avgRetentionPct: Number((v.retentionSum / v.count).toFixed(2)),
+    }))
+    .sort((a, b) => b.avgRetentionPct - a.avgRetentionPct);
+
+  return {
+    generatedAt: new Date().toISOString(),
+    dataAvailability: records.length > 0 ? "PARTIAL_OR_VERIFIED" : "NOT_AVAILABLE",
+    platformSummary,
+    strongestTopics,
+    openingDropOffDiagnostic:
+      records.length === 0
+        ? "NOT_AVAILABLE — connect & sync YouTube/Meta/TikTok analytics first; zero simulated retention curves."
+        : "Measured from synced averageViewDurationSec and retentionPct across real PlatformAnalyticsRecord snapshots.",
+  };
+}
+
+export async function recordGrowthExperimentResult(params: {
+  experimentId: string;
+  variantAViews: number;
+  variantBViews: number;
+  variantARetention: number;
+  variantBRetention: number;
+  sampleSize: number;
+  testPeriod: string;
+  platform: string;
+  baseline: string;
+  confidenceLimitations: string;
+  recommendation: string;
+}) {
+  const winner =
+    params.sampleSize < 30
+      ? "inconclusive_small_sample"
+      : params.variantBRetention > params.variantARetention
+      ? "variant_b"
+      : "variant_a";
+
+  return db.organicGrowthExperiment.update({
+    where: { id: params.experimentId },
+    data: {
+      winner,
+      conclusion: JSON.stringify({
+        variantAViews: params.variantAViews,
+        variantBViews: params.variantBViews,
+        variantARetention: params.variantARetention,
+        variantBRetention: params.variantBRetention,
+        winner,
+        sampleSize: params.sampleSize,
+        testPeriod: params.testPeriod,
+        platform: params.platform,
+        baseline: params.baseline,
+        confidenceLimitations: params.confidenceLimitations,
+        recommendation: params.recommendation,
+      }),
+      status: "completed",
+    },
+  });
 }

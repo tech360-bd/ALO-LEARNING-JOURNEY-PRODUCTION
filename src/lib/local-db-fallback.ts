@@ -62,6 +62,28 @@ export const MODEL_NAMES = [
   // Touched by the Super Admin announce-approval flow (publish step).
   "mosCompany",
   "announcement",
+  // Production OS & Social Connections (dev fallback without MySQL).
+  "productionProject",
+  "researchSource",
+  "educationalClaim",
+  "productionScript",
+  "scriptVersion",
+  "productionStoryboard",
+  "storyboardScene",
+  "presenterConsent",
+  "productionMediaAsset",
+  "mediaAssetVersion",
+  "videoTranscript",
+  "videoClip",
+  "thumbnailAsset",
+  "videoSeoRecord",
+  "childSafetyReview",
+  "publishingQueueItem",
+  "productionJob",
+  "organicGrowthExperiment",
+  "platformAnalyticsRecord",
+  "integration",
+  "socialAccount",
 ] as const;
 
 export type ModelName = (typeof MODEL_NAMES)[number];
@@ -102,6 +124,15 @@ const DATE_FIELDS = new Set([
   "resolvedAt",
   "lastSuccessAt",
   "lastCheckedAt",
+  // Production OS & Integration date fields.
+  "accessedAt",
+  "approvedAt",
+  "lastValidatedAt",
+  "lastSyncedAt",
+  "connectedAt",
+  "tokenExpiresAt",
+  "lockedUntil",
+  "syncedAt",
 ]);
 
 const MODEL_DEFAULTS: Record<ModelName, () => Record<string, any>> = {
@@ -159,6 +190,28 @@ const MODEL_DEFAULTS: Record<ModelName, () => Record<string, any>> = {
   superAdminRunEvent: () => ({ payload: null, createdAt: new Date() }),
   mosCompany: () => ({ logo: null, website: null, industry: null, country: null, brandColors: null, targetAudience: null, marketingGoals: null, plan: "free", isActive: true, createdAt: new Date(), updatedAt: new Date() }),
   announcement: () => ({ priority: "normal", targetRoles: "all", isActive: true, expiresAt: null, createdBy: null, createdAt: new Date(), updatedAt: new Date() }),
+  // Production OS & Social
+  productionProject: () => ({ companyId: "default", description: null, category: "early-childhood", ageSuitability: "2-5y", targetAudience: "Parents & young children", learningObjective: null, language: "bn", format: "video_5_10m", seriesName: null, seasonTag: null, estimatedDurationSec: 180, priority: "medium", assignedPresenter: null, reviewStatus: "draft", stage: "idea", sourceIdeaId: null, createdAt: new Date(), updatedAt: new Date() }),
+  researchSource: () => ({ url: null, publisher: null, trustTier: "human_curated", summary: null, accessedAt: new Date(), createdAt: new Date() }),
+  educationalClaim: () => ({ sourceId: null, claimType: "educational", verificationStatus: "unverified", requiresQualifiedReview: false, ageAppropriatenessNote: null, reviewerName: null, reviewNotes: null, reviewedAt: null, createdAt: new Date() }),
+  productionScript: () => ({ format: "video_5_10m", language: "bn", titleSuggestionsJson: null, openingHook: null, presenterDialogue: null, narration: null, scenesScriptJson: null, childQuestionsJson: null, parentInstructions: null, learningOutcomesJson: null, closingSection: null, cta: null, suggestedDurationSec: 180, aiGenerated: false, provider: "human", status: "draft", approvedBy: null, approvedAt: null, currentVersion: 1, createdAt: new Date(), updatedAt: new Date() }),
+  scriptVersion: () => ({ changeSummary: null, createdBy: "admin", createdAt: new Date() }),
+  productionStoryboard: () => ({ scriptId: null, visualStyle: "bright_home_classroom", createdAt: new Date(), updatedAt: new Date() }),
+  storyboardScene: () => ({ presenter: "Parent + Child", cameraDirection: "eye_level_medium", presenterPosition: null, dialogue: null, propsJson: null, backgroundNotes: null, audioNotes: null, lightingNotes: null, estimatedDurationSec: 20, status: "planned" }),
+  presenterConsent: () => ({ role: "parent", isChild: false, guardianName: null, permittedPlatformsJson: null, consentStatus: "pending", consentDate: null, notes: null, createdAt: new Date(), updatedAt: new Date() }),
+  productionMediaAsset: () => ({ sceneId: null, presenterId: null, assetRole: "raw_footage", originalChecksum: null, fileSize: 0, durationSec: 0, width: 0, height: 0, processingStatus: "uploaded", accessScope: "private", thumbnailPath: null, metadataJson: null, createdAt: new Date(), updatedAt: new Date() }),
+  mediaAssetVersion: () => ({ operationsJson: null, ffmpegCommandSummary: null, durationSec: 0, width: 0, height: 0, fileSize: 0, createdAt: new Date() }),
+  videoTranscript: () => ({ language: "bn", provider: "asr", status: "completed", fullText: null, segmentsJson: null, srtContent: null, vttContent: null, reviewed: false, createdAt: new Date(), updatedAt: new Date() }),
+  videoClip: () => ({ assetId: null, aspectRatio: "9:16", targetPlatform: "youtube_shorts", hookReason: null, captionText: null, srtContent: null, outputFilePath: null, status: "planned", approved: false, createdAt: new Date(), updatedAt: new Date() }),
+  thumbnailAsset: () => ({ platform: "youtube", width: 1280, height: 720, titleOverlay: null, sourceFrameSec: null, variantTag: "A", abTestNotes: null, approved: false, createdAt: new Date() }),
+  videoSeoRecord: () => ({ secondaryKeywordsJson: null, longTailQueriesJson: null, parentQuestionsJson: null, searchIntent: "educational_informational", language: "bn", region: "BD", seasonality: null, volumeSource: "estimated_ai", youtubeMetaJson: null, facebookMetaJson: null, tiktokMetaJson: null, scoreBreakdownJson: null, totalScore: 0, watchSlug: null, isPublic: false, jsonLdString: null, createdAt: new Date(), updatedAt: new Date() }),
+  childSafetyReview: () => ({ involvesChild: false, childParticipantIdsJson: null, guardianConsentVerified: false, sensitiveExposureFlagsJson: null, manualExposureCleared: false, intendedAudience: "family", madeForKidsDecision: "undecided", decisionReason: null, youtubeStudioChecklistJson: null, reviewerName: null, status: "pending", reviewedAt: null, createdAt: new Date(), updatedAt: new Date() }),
+  publishingQueueItem: () => ({ platformAccountId: null, assetId: null, clipId: null, thumbnailId: null, caption: null, metadataJson: null, scheduledAt: null, timezone: "Asia/Dhaka", status: "draft", retryCount: 0, maxRetries: 3, providerVideoId: null, providerPostId: null, processingStatus: null, publishedUrl: null, lastError: null, providerResponseJson: null, madeForKidsConfirmed: false, tiktokPrivacyLevel: null, publishedAt: null, createdAt: new Date(), updatedAt: new Date() }),
+  productionJob: () => ({ projectId: null, targetId: null, status: "queued", lockToken: null, lockedUntil: null, retryCount: 0, maxRetries: 3, progress: 0, payloadJson: null, resultJson: null, errorDetail: null, auditHistoryJson: null, startedAt: null, finishedAt: null, createdAt: new Date(), updatedAt: new Date() }),
+  organicGrowthExperiment: () => ({ status: "planned", winner: null, conclusion: null, createdAt: new Date(), updatedAt: new Date() }),
+  platformAnalyticsRecord: () => ({ projectId: null, publishingItemId: null, externalPostId: null, dataSource: "manual_import", syncedAt: new Date(), views: 0, reach: 0, impressions: 0, watchTimeSec: 0, avgViewDurationSec: 0, retentionPct: 0, shares: 0, saves: 0, comments: 0, followerDelta: 0, trafficSourcesJson: null, lesson: null, createdAt: new Date() }),
+  integration: () => ({ status: "disconnected", scopes: "[]", tokenExpiresAt: null, lastValidatedAt: null, createdBy: null, updatedBy: null, createdAt: new Date(), updatedAt: new Date() }),
+  socialAccount: () => ({ accountHandle: null, accountId: null, avatarUrl: null, refreshToken: null, tokenExpiresAt: null, scopes: "[]", webhookUrl: null, status: "active", lastSyncedAt: null, connectedAt: new Date(), createdAt: new Date(), updatedAt: new Date() }),
 };
 
 const UPDATED_AT_MODELS = new Set<ModelName>([
@@ -179,6 +232,21 @@ const UPDATED_AT_MODELS = new Set<ModelName>([
   "omniProviderHealth",
   "omniRouterState",
   "superAdminRun",
+  // Production OS & Integration models that carry an @updatedAt column.
+  "productionProject",
+  "productionScript",
+  "productionStoryboard",
+  "presenterConsent",
+  "productionMediaAsset",
+  "videoTranscript",
+  "videoClip",
+  "videoSeoRecord",
+  "childSafetyReview",
+  "publishingQueueItem",
+  "productionJob",
+  "organicGrowthExperiment",
+  "integration",
+  "socialAccount",
 ]);
 
 type StoreData = Record<ModelName, Record<string, any>[]>;
