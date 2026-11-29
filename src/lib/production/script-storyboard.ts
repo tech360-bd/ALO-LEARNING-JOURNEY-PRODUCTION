@@ -1,6 +1,7 @@
 import { db } from "@/lib/db";
 import { chainChat } from "@/lib/ai-chain";
 import { SCRIPT_FORMATS } from "./ideas-research";
+import { composeCoreAgentPrompt } from "@/lib/production/core-agent-bridge";
 
 export interface ScriptSceneBlock {
   sceneNumber: number;
@@ -155,12 +156,14 @@ export async function generatePresenterScript(params: {
     [
       {
         role: "system",
-        content:
-          "You write natural, spoken scripts for real parents and children on Learning Journey. " +
-          "Return valid JSON only with keys: titleSuggestions (string[]), openingHook (string), presenterDialogue (string), narration (string), " +
-          "scenes (array of {sceneNumber,title,presenter,cameraDirection,presenterPosition,dialogue,props,backgroundNotes,audioNotes,lightingNotes,estimatedDurationSec}), " +
-          "childQuestions (string[]), parentInstructions (string), learningOutcomes (string[]), closingSection (string), cta (string), suggestedDurationSec (number). " +
-          "Never invent fake experts, fake statistics, or unsafe advice.",
+        content: composeCoreAgentPrompt(
+          ["content_writer", "video_director", "bn_brand_voice", "safety_guardian", "fact_check", "quality_critic"],
+          "Write natural, spoken scripts for real parents and children on Learning Journey. Return valid JSON only with keys: " +
+            "titleSuggestions (string[]), openingHook (string), presenterDialogue (string), narration (string), " +
+            "scenes (array of {sceneNumber,title,presenter,cameraDirection,presenterPosition,dialogue,props,backgroundNotes,audioNotes,lightingNotes,estimatedDurationSec}), " +
+            "childQuestions (string[]), parentInstructions (string), learningOutcomes (string[]), closingSection (string), cta (string), suggestedDurationSec (number). " +
+            "Never invent fake experts, fake statistics, or unsafe advice. Keep Bengali natural, warm, non-shaming, and age-appropriate."
+        ),
       },
       {
         role: "user",

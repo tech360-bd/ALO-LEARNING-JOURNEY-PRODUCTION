@@ -1,5 +1,6 @@
 import { db } from "@/lib/db";
 import { chainChat } from "@/lib/ai-chain";
+import { composeCoreAgentPrompt } from "@/lib/production/core-agent-bridge";
 
 export const EDUCATIONAL_CATEGORIES = [
   { id: "early-childhood", label: "Early Childhood Learning" },
@@ -123,10 +124,12 @@ export async function generateEducationalIdeas(input: {
     [
       {
         role: "system",
-        content:
-          "You are an educational curriculum planner for Learning Journey, a family-run channel featuring real parents and a young child. " +
-          "Return JSON array of ideas with fields: title, description, learningObjective, targetAudience, parentQuestions (array), estimatedDurationSec (number). " +
-          "Never fabricate research citations, medical guarantees, or expert endorsements.",
+        content: composeCoreAgentPrompt(
+          ["trend_research", "topic_ideation", "research", "safety_guardian", "fact_check"],
+          "Act as an educational curriculum planner for Learning Journey, a family-run channel featuring real parents and a young child. " +
+            "Return a JSON array of ideas with fields: title, description, learningObjective, targetAudience, parentQuestions (array), estimatedDurationSec (number). " +
+            "Never fabricate research citations, medical guarantees, or expert endorsements. Distinguish trend hypotheses from verified facts; do not claim live trend data unless a source is actually supplied."
+        ),
       },
       {
         role: "user",

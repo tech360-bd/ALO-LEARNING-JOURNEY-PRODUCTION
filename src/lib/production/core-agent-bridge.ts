@@ -1,0 +1,26 @@
+import { AGENTS, type AIAgent } from "@/lib/agents";
+
+/**
+ * Resolve prompts from the canonical 40-agent roster.
+ * Keeps Production OS execution tied to the existing agent definitions
+ * instead of maintaining duplicate role prompts.
+ */
+export function getCoreAgent(agentId: string): AIAgent {
+  const agent = AGENTS.find((candidate) => candidate.id === agentId);
+  if (!agent) throw new Error(`Unknown Core Agent: ${agentId}`);
+  return agent;
+}
+
+export function composeCoreAgentPrompt(agentIds: string[], taskInstructions: string): string {
+  const definitions = agentIds.map((id) => getCoreAgent(id));
+  const rolePrompts = definitions
+    .map((agent) => `## ${agent.name} (${agent.id})\n${agent.systemPrompt}`)
+    .join("\n\n");
+  return [
+    "You are executing an existing ALO Learning Journey Core Agent workflow.",
+    "Use the canonical roster roles below; do not invent agents or claim external actions.",
+    rolePrompts,
+    "## Production task contract",
+    taskInstructions,
+  ].join("\n\n");
+}

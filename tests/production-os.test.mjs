@@ -4,6 +4,8 @@ import fs from "node:fs";
 import path from "node:path";
 
 import { analyzeEducationalClaimText } from "../src/lib/production/ideas-research.ts";
+import { AGENTS } from "../src/lib/agents.ts";
+import { composeCoreAgentPrompt, getCoreAgent } from "../src/lib/production/core-agent-bridge.ts";
 import { detectSensitiveExposure } from "../src/lib/production/child-safety.ts";
 import {
   buildPlatformSeoPackages,
@@ -22,6 +24,23 @@ import { PLATFORM_CAPABILITY_MATRIX } from "../src/lib/social/capability-matrix.
 import { PROVIDERS } from "../src/lib/providers.ts";
 
 const ROOT = process.cwd();
+
+test("Production OS resolves prompts from the canonical 40-agent roster", () => {
+  assert.equal(AGENTS.length, 40);
+  assert.equal(new Set(AGENTS.map((agent) => agent.id)).size, 40);
+  assert.ok(AGENTS.every((agent) => agent.status === "configured"));
+  assert.equal(getCoreAgent("topic_ideation").id, "topic_ideation");
+  assert.equal(getCoreAgent("safety_guardian").id, "safety_guardian");
+
+  const prompt = composeCoreAgentPrompt(
+    ["trend_research", "topic_ideation", "research", "safety_guardian", "fact_check"],
+    "Return structured educational ideas without fabricated citations."
+  );
+  for (const id of ["trend_research", "topic_ideation", "research", "safety_guardian", "fact_check"]) {
+    assert.ok(prompt.includes(id), `Missing canonical role prompt: ${id}`);
+  }
+  assert.ok(prompt.includes("do not invent agents"));
+});
 
 test("Educational claim analyzer flags medical and unsafe child-activity claims", () => {
   const medical = analyzeEducationalClaimText("Give syrup dosage to treat child fever and autism symptoms.");

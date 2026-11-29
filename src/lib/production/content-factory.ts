@@ -1,6 +1,7 @@
 import { db } from "@/lib/db";
 import { chainChat } from "@/lib/ai-chain";
 import { AGENTS } from "@/lib/agents";
+import { composeCoreAgentPrompt } from "@/lib/production/core-agent-bridge";
 import { scrubPii } from "@/lib/pii-filter";
 import { estimateCost } from "@/lib/cost-estimator";
 
@@ -146,8 +147,8 @@ export async function generateMultiFormatBundle(params: {
     })
   );
 
-  // Read canonical AGENTS metadata (read-only; preserves PR #55 cleanly)
-  const usedAgents = ["trend_research", "content_writer", "bn_brand_voice", "seo", "platform_formatter", "safety_guardian"]
+  const agentIds = ["trend_research", "content_writer", "bn_brand_voice", "seo", "platform_formatter", "safety_guardian"];
+  const usedAgents = agentIds
     .map((id) => AGENTS.find((a) => a.id === id))
     .filter((a): a is NonNullable<typeof a> => Boolean(a));
 
@@ -156,11 +157,12 @@ export async function generateMultiFormatBundle(params: {
     [
       {
         role: "system",
-        content:
-          `Using canonical ALO roles (${usedAgents.map((a) => a.id).join(", ")}), ` +
-          "create distinct platform-adapted drafts (NOT identical copy-paste) for keys: " +
-          CONTENT_FORMATS_15.join(", ") +
-          ". Return valid JSON object with those keys only. Never invent citations or statistics.",
+        content: composeCoreAgentPrompt(
+          agentIds,
+          "Create distinct platform-adapted drafts (NOT identical copy-paste) for keys: " +
+            CONTENT_FORMATS_15.join(", ") +
+            ". Return valid JSON object with those keys only. Never invent citations or statistics."
+        ),
       },
       {
         role: "user",
