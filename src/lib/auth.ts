@@ -4,7 +4,7 @@
  * 1. ALO Learning Journey admin console (learn.aloeducation.com): a single
  *    administrator authenticated with next-auth credentials (ADMIN_EMAIL +
  *    scrypt ADMIN_PASSWORD_HASH, optional SMS OTP). Route handlers call
- *    `requireOwner()`; `middleware.ts` enforces the session in production.
+ *    `requireOwner()`; `src/proxy.ts` enforces the session in production.
  * 2. MarketingOS / AI-workforce (`/dashboard`, integrated in PR #27): multi-user
  *    JWT bearer tokens (`createToken` / `verifyToken` / `getSessionUser`) backed
  *    by the `User` table, signed with JWT_SECRET.
@@ -20,7 +20,9 @@ import {
   isAdminAuthenticationConfigured,
   isAdminOtpRequired,
 } from "@/lib/auth-config";
+import { readBearerToken } from "@/lib/bearer-auth";
 import { verifyAdminCredentials } from "@/lib/admin-password";
+import { rateLimiter } from "@/lib/security";
 import { SignJWT, jwtVerify } from "jose";
 import type { Prisma } from '@prisma/client';
 import { db } from '@/lib/db';
@@ -42,12 +44,15 @@ export function isAdminAuthConfigured(): boolean {
   return isAdminAuthenticationConfigured();
 }
 
+const credentialsProvider =
+  (CredentialsProvider as unknown as { default?: typeof CredentialsProvider }).default ?? CredentialsProvider;
+
 export const authOptions: NextAuthOptions = {
   secret: process.env.NEXTAUTH_SECRET || (process.env.NODE_ENV === "production" ? undefined : "alo-local-development-only-secret"),
   session: { strategy: "jwt", maxAge: 60 * 60 * 8 },
   pages: { signIn: "/login" },
   providers: [
-    CredentialsProvider({
+    credentialsProvider({
       name: "ALO administrator",
       credentials: {
         email: { label: "Email", type: "email" },
@@ -57,8 +62,20 @@ export const authOptions: NextAuthOptions = {
       async authorize(credentials) {
         const email = credentials?.email ?? "";
         const password = credentials?.password ?? "";
-        if (!isAdminAuthenticationConfigured() || !verifyAdminCredentials(email, password)) return null;
-        if (isAdminOtpRequired() && !await consumeAdminOtp(credentials?.otp ?? "")) return null;
+        const throttleKey = `admin-login:${email.trim().toLowerCase() || "unknown"}`;
+        const limit = rateLimiter(throttleKey, { maxRequests: 10, windowMs: 15 * 60 * 1000 });
+        if (!limit.allowed) {
+          console.warn(`[auth] Admin sign-in temporarily throttled for ${email ? "provided email" : "empty email"}.`);
+          return null;
+        }
+        if (!isAdminAuthenticationConfigured() || !verifyAdminCredentials(email, password)) {
+          console.warn("[auth] Invalid administrator sign-in attempt.");
+          return null;
+        }
+        if (isAdminOtpRequired() && !await consumeAdminOtp(credentials?.otp ?? "")) {
+          console.warn("[auth] Administrator sign-in rejected due to invalid OTP.");
+          return null;
+        }
         return {
           id: DEV_OWNER_ID,
           name: "ALO Administrator",
@@ -106,7 +123,9 @@ export const authOptions: NextAuthOptions = {
  */
 export async function requireOwner(): Promise<{ ownerId: string; role: string }> {
   if (!isAdminAuthenticationConfigured()) {
-    if (process.env.NODE_ENV !== "production") return { ownerId: DEV_OWNER_ID, role: "admin" };
+    if (process.env.NODE_ENV !== "production" && process.env.ALO_REQUIRE_AUTH !== "true") {
+      return { ownerId: DEV_OWNER_ID, role: "admin" };
+    }
     const error = new Error("ADMIN_AUTH_NOT_CONFIGURED");
     (error as Error & { statusCode?: number }).statusCode = 503;
     throw error;
@@ -119,6 +138,28 @@ export async function requireOwner(): Promise<{ ownerId: string; role: string }>
     throw error;
   }
   return { ownerId: DEV_OWNER_ID, role: "admin" };
+}
+
+/**
+ * Route-handler helper: returns `{ owner }` on success or `{ response }`
+ * (401/503 JSON with Cache-Control: no-store) on failure.
+ */
+export async function requireOwnerOrResponse(): Promise<
+  | { owner: { ownerId: string; role: string }; response?: never }
+  | { owner?: never; response: Response }
+> {
+  try {
+    const owner = await requireOwner();
+    return { owner };
+  } catch (err: unknown) {
+    const status = (err as { statusCode?: number })?.statusCode ?? 401;
+    return {
+      response: Response.json(
+        { error: status === 503 ? "auth_not_configured" : "unauthorized" },
+        { status, headers: { "Cache-Control": "no-store" } }
+      ),
+    };
+  }
 }
 
 // ═══════════════════════════════════════════════════════════════════════════
@@ -266,12 +307,12 @@ export interface SessionUser {
 export async function getSessionUser(request: Request): Promise<SessionUser | null> {
   try {
     const authHeader = request.headers.get('authorization');
-    let token: string | null | undefined = authHeader?.replace('Bearer ', '');
+    let token: string | null = readBearerToken(authHeader);
 
     // Fallback: check cookie
     if (!token) {
       const cookieHeader = request.headers.get('cookie') || '';
-      const match = cookieHeader.match(/mos_token=([^;]+)/);
+      const match = cookieHeader.match(/(?:^|;\s*)mos_token=([^;]+)/);
       token = match ? match[1] : null;
     }
 

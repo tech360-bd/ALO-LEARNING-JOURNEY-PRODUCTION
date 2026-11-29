@@ -185,7 +185,7 @@ function Sidebar() {
         </div>
 
         {/* Navigation */}
-        <ScrollArea className="flex-1 py-3 px-2">
+        <ScrollArea className="flex-1 min-h-0 py-3 px-2">
           <div className="space-y-1">
             {/* Super Admin command center — standalone ChatGPT-style hub */}
             <Tooltip delayDuration={0}>

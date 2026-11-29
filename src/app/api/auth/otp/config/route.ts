@@ -8,15 +8,23 @@ import {
 
 export const runtime = "nodejs";
 
+let loggedMisconfig = false;
+
 export async function GET() {
+  const authConfigured = isAdminAuthenticationConfigured();
+  if (!authConfigured && process.env.NODE_ENV === "production" && !loggedMisconfig) {
+    loggedMisconfig = true;
+    const hashState = adminPasswordHashStatus().state;
+    console.error(
+      `[auth/config] Admin authentication not ready (hashState=${hashState}, otpRequired=${isAdminOtpRequired()}, otpDelivery=${isAdminOtpDeliveryConfigured()}).`
+    );
+  }
+
   return NextResponse.json(
     {
       required: isAdminOtpRequired(),
       available: isAdminOtpDeliveryConfigured(),
-      authConfigured: isAdminAuthenticationConfigured(),
-      // Never the value itself — only which of the two documented failure modes
-      // applies, so the login page can show the operator the real cause.
-      passwordHash: adminPasswordHashStatus().state,
+      authConfigured,
     },
     { headers: { "Cache-Control": "no-store" } }
   );

@@ -12,6 +12,7 @@ export const EXPECTED_MIGRATIONS = [
   "20261111000000_marketingos_workforce_tables",
   "20261124000000_social_publish_claims",
   "20261125000000_super_admin_omni_selfheal",
+  "20261128000000_learning_journey_production_os",
 ];
 
 export function verifyPrismaHistory(tsv, migrationsDirectory) {

@@ -759,6 +759,469 @@ model MarketingLead {
   @@index([source])
 }
 
+// ==================== LEARNING JOURNEY PRODUCTION OS ====================
+
+model ProductionProject {
+  id                  String   @id @default(cuid())
+  companyId           String   @default("default")
+  title               String
+  description         String?  @db.Text
+  category            String   @default("early-childhood")
+  ageSuitability      String   @default("2-5y")
+  targetAudience      String   @default("Parents & young children")
+  learningObjective   String?  @db.Text
+  language            String   @default("bn")
+  format              String   @default("video_5_10m") // short_15_30 | clip_30_60 | lesson_1_3m | video_5_10m | parent_long
+  seriesName          String?
+  seasonTag           String?
+  estimatedDurationSec Int     @default(180)
+  priority            String   @default("medium") // low | medium | high | urgent
+  assignedPresenter   String?
+  reviewStatus        String   @default("draft") // draft | research_pending | script_review | approved | needs_revision
+  stage               String   @default("idea") // idea | research | script | storyboard | shooting | raw_footage | editing | repurposing | seo | safety_review | scheduled | published | analyzed
+  sourceIdeaId        String?
+  createdAt           DateTime @default(now())
+  updatedAt           DateTime @updatedAt
+
+  researchSources     ResearchSource[]
+  educationalClaims   EducationalClaim[]
+  scripts             ProductionScript[]
+  storyboards         ProductionStoryboard[]
+  mediaAssets         ProductionMediaAsset[]
+  clips               VideoClip[]
+  thumbnails          ThumbnailAsset[]
+  seoRecords          VideoSeoRecord[]
+  safetyReviews       ChildSafetyReview[]
+  publishingItems     PublishingQueueItem[]
+  jobs                ProductionJob[]
+  experiments         OrganicGrowthExperiment[]
+  analyticsRecords    PlatformAnalyticsRecord[]
+
+  @@index([companyId, stage])
+  @@index([reviewStatus])
+  @@index([category])
+}
+
+model ResearchSource {
+  id          String   @id @default(cuid())
+  projectId   String
+  project     ProductionProject @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  title       String
+  url         String?  @db.Text
+  publisher   String?
+  trustTier   String   @default("human_curated") // peer_reviewed | institutional | verified_guide | human_curated | unverified_draft
+  summary     String?  @db.Text
+  accessedAt  DateTime @default(now())
+  createdAt   DateTime @default(now())
+
+  claims      EducationalClaim[]
+
+  @@index([projectId])
+}
+
+model EducationalClaim {
+  id                     String   @id @default(cuid())
+  projectId              String
+  project                ProductionProject @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  sourceId               String?
+  source                 ResearchSource?   @relation(fields: [sourceId], references: [id], onDelete: SetNull)
+  claimText              String   @db.Text
+  claimType              String   @default("educational") // educational | developmental | safety | medical | psychological
+  verificationStatus     String   @default("unverified") // verified | uncertain | flagged_unsafe | requires_qualified_review | rejected
+  requiresQualifiedReview Boolean @default(false)
+  ageAppropriatenessNote String?  @db.Text
+  reviewerName           String?
+  reviewNotes            String?  @db.Text
+  reviewedAt             DateTime?
+  createdAt              DateTime @default(now())
+
+  @@index([projectId, verificationStatus])
+  @@index([sourceId])
+}
+
+model ProductionScript {
+  id                    String   @id @default(cuid())
+  projectId             String
+  project               ProductionProject @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  format                String   @default("video_5_10m")
+  language              String   @default("bn")
+  titleSuggestionsJson  String?  @db.Text
+  openingHook           String?  @db.Text
+  presenterDialogue     String?  @db.LongText
+  narration             String?  @db.LongText
+  scenesScriptJson      String?  @db.LongText
+  childQuestionsJson    String?  @db.Text
+  parentInstructions    String?  @db.Text
+  learningOutcomesJson  String?  @db.Text
+  closingSection        String?  @db.Text
+  cta                   String?  @db.Text
+  suggestedDurationSec  Int      @default(180)
+  aiGenerated           Boolean  @default(false)
+  provider              String   @default("human")
+  status                String   @default("draft") // draft | in_review | approved | revision_requested
+  approvedBy            String?
+  approvedAt            DateTime?
+  currentVersion        Int      @default(1)
+  createdAt             DateTime @default(now())
+  updatedAt             DateTime @updatedAt
+
+  versions              ScriptVersion[]
+  storyboards           ProductionStoryboard[]
+
+  @@index([projectId, status])
+}
+
+model ScriptVersion {
+  id            String   @id @default(cuid())
+  scriptId      String
+  script        ProductionScript @relation(fields: [scriptId], references: [id], onDelete: Cascade)
+  versionNumber Int
+  bodyJson      String   @db.LongText
+  changeSummary String?  @db.Text
+  createdBy     String   @default("admin")
+  createdAt     DateTime @default(now())
+
+  @@unique([scriptId, versionNumber])
+  @@index([scriptId])
+}
+
+model ProductionStoryboard {
+  id             String   @id @default(cuid())
+  projectId      String
+  project        ProductionProject @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  scriptId       String?
+  script         ProductionScript? @relation(fields: [scriptId], references: [id], onDelete: SetNull)
+  title          String
+  shootingDate   DateTime?
+  locationNotes  String?  @db.Text
+  equipmentNotes String?  @db.Text
+  status         String   @default("planned") // planned | ready_to_shoot | shooting | wrapped
+  createdAt      DateTime @default(now())
+  updatedAt      DateTime @updatedAt
+
+  scenes         StoryboardScene[]
+
+  @@index([projectId])
+  @@index([scriptId])
+}
+
+model StoryboardScene {
+  id                   String   @id @default(cuid())
+  storyboardId         String
+  storyboard           ProductionStoryboard @relation(fields: [storyboardId], references: [id], onDelete: Cascade)
+  sceneNumber          Int
+  title                String
+  cameraDirection      String?  @db.Text
+  presenterPosition    String?  @db.Text
+  presenterName        String?
+  dialogue             String?  @db.Text
+  propsJson            String?  @db.Text
+  backgroundNotes      String?  @db.Text
+  audioNotes           String?  @db.Text
+  lightingNotes        String?  @db.Text
+  estimatedDurationSec Int      @default(15)
+  shotChecked          Boolean  @default(false)
+  recordingStatus      String   @default("pending") // pending | recorded | retake_needed | approved
+  retakeCount          Int      @default(0)
+  createdAt            DateTime @default(now())
+  updatedAt            DateTime @updatedAt
+
+  @@unique([storyboardId, sceneNumber])
+  @@index([storyboardId])
+}
+
+model PresenterConsent {
+  id                     String   @id @default(cuid())
+  companyId              String   @default("default")
+  presenterName          String
+  characterName          String?
+  role                   String   @default("presenter") // host | parent | child | educator | guest
+  familyProfileId        String?
+  isChild                Boolean  @default(false)
+  guardianName           String?
+  availability           String?  @db.Text
+  recordingNotes         String?  @db.Text
+  appearanceRefUrl       String?  @db.Text
+  permittedPlatformsJson String?  @db.Text // ["youtube","facebook","tiktok"]
+  usageScope             String   @default("educational_video_only")
+  syntheticLikenessAllowed Boolean @default(false)
+  consentStatus          String   @default("pending") // pending | approved | withdrawn
+  validUntil             DateTime?
+  approvedBy             String?
+  approvedAt             DateTime?
+  withdrawnAt            DateTime?
+  withdrawnReason        String?  @db.Text
+  createdAt              DateTime @default(now())
+  updatedAt              DateTime @updatedAt
+
+  @@index([companyId, consentStatus])
+  @@index([isChild])
+}
+
+model ProductionMediaAsset {
+  id                String   @id @default(cuid())
+  projectId         String
+  project           ProductionProject @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  sceneId           String?
+  presenterId       String?
+  title             String
+  assetRole         String   @default("raw_footage") // raw_footage | edited_master | short_clip | audio_mix | b_roll
+  originalFilePath  String   @db.Text
+  originalFileName  String
+  originalChecksum  String?
+  mimeType          String
+  fileSize          Int      @default(0)
+  durationSec       Float    @default(0)
+  width             Int      @default(0)
+  height            Int      @default(0)
+  processingStatus  String   @default("uploaded") // uploaded | processing | ready | failed
+  accessScope       String   @default("private") // private | approved_public_watch
+  thumbnailPath     String?  @db.Text
+  metadataJson      String?  @db.LongText
+  createdAt         DateTime @default(now())
+  updatedAt         DateTime @updatedAt
+
+  versions          MediaAssetVersion[]
+  transcripts       VideoTranscript[]
+  clips             VideoClip[]
+
+  @@index([projectId, assetRole])
+  @@index([processingStatus])
+}
+
+model MediaAssetVersion {
+  id                   String   @id @default(cuid())
+  assetId              String
+  asset                ProductionMediaAsset @relation(fields: [assetId], references: [id], onDelete: Cascade)
+  versionNumber        Int
+  filePath             String   @db.Text
+  preset               String   @default("youtube_landscape") // youtube_landscape | youtube_shorts | facebook_reels | tiktok_vertical | original_archive
+  operationsJson       String?  @db.Text
+  ffmpegCommandSummary String?  @db.Text
+  durationSec          Float    @default(0)
+  width                Int      @default(0)
+  height               Int      @default(0)
+  fileSize             Int      @default(0)
+  createdAt            DateTime @default(now())
+
+  @@unique([assetId, versionNumber])
+  @@index([assetId])
+}
+
+model VideoTranscript {
+  id           String   @id @default(cuid())
+  assetId      String
+  asset        ProductionMediaAsset @relation(fields: [assetId], references: [id], onDelete: Cascade)
+  language     String   @default("bn")
+  provider     String   @default("asr")
+  status       String   @default("completed") // pending | completed | failed
+  fullText     String?  @db.LongText
+  segmentsJson String?  @db.LongText // [{start, end, text}]
+  srtContent   String?  @db.LongText
+  vttContent   String?  @db.LongText
+  reviewed     Boolean  @default(false)
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime @updatedAt
+
+  @@index([assetId])
+}
+
+model VideoClip {
+  id             String   @id @default(cuid())
+  projectId      String
+  project        ProductionProject    @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  sourceAssetId  String
+  sourceAsset    ProductionMediaAsset @relation(fields: [sourceAssetId], references: [id], onDelete: Cascade)
+  title          String
+  rationale      String?  @db.Text
+  startSec       Float
+  endSec         Float
+  aspectRatio    String   @default("9:16") // 9:16 | 16:9 | 1:1
+  platformTarget String   @default("youtube_shorts") // youtube_shorts | facebook_reels | tiktok
+  outputFilePath String?  @db.Text
+  srtContent     String?  @db.LongText
+  captionText    String?  @db.Text
+  status         String   @default("draft") // draft | rendered | approved | rejected
+  createdAt      DateTime @default(now())
+  updatedAt      DateTime @updatedAt
+
+  @@index([projectId, status])
+  @@index([sourceAssetId])
+}
+
+model ThumbnailAsset {
+  id             String   @id @default(cuid())
+  projectId      String
+  project        ProductionProject @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  platform       String   @default("youtube") // youtube | facebook | tiktok
+  width          Int      @default(1280)
+  height         Int      @default(720)
+  titleOverlay   String?
+  imagePath      String   @db.Text
+  sourceFrameSec Float?
+  variantTag     String   @default("A")
+  abTestNotes    String?  @db.Text
+  approved       Boolean  @default(false)
+  createdAt      DateTime @default(now())
+
+  @@index([projectId, platform])
+}
+
+model VideoSeoRecord {
+  id                    String   @id @default(cuid())
+  projectId             String
+  project               ProductionProject @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  primaryKeyword        String
+  secondaryKeywordsJson String?  @db.Text
+  longTailQueriesJson   String?  @db.Text
+  parentQuestionsJson   String?  @db.Text
+  searchIntent          String   @default("educational_informational")
+  language              String   @default("bn")
+  region                String   @default("BD")
+  seasonality           String?
+  volumeSource          String   @default("estimated_ai") // verified_api | estimated_ai | third_party
+  youtubeMetaJson       String?  @db.LongText
+  facebookMetaJson      String?  @db.LongText
+  tiktokMetaJson        String?  @db.LongText
+  scoreBreakdownJson    String?  @db.LongText
+  totalScore            Int      @default(0)
+  watchSlug             String?  @unique
+  isPublic              Boolean  @default(false)
+  jsonLdString          String?  @db.LongText
+  createdAt             DateTime @default(now())
+  updatedAt             DateTime @updatedAt
+
+  @@index([projectId])
+  @@index([isPublic])
+}
+
+model ChildSafetyReview {
+  id                        String   @id @default(cuid())
+  projectId                 String
+  project                   ProductionProject @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  involvesChild             Boolean  @default(false)
+  childParticipantIdsJson   String?  @db.Text
+  guardianConsentVerified   Boolean  @default(false)
+  sensitiveExposureFlagsJson String? @db.Text
+  manualExposureCleared     Boolean  @default(false)
+  intendedAudience          String   @default("family") // children | parents | family
+  madeForKidsDecision       String   @default("undecided") // made_for_kids | not_made_for_kids | undecided
+  decisionReason            String?  @db.Text
+  youtubeStudioChecklistJson String? @db.Text
+  reviewerName              String?
+  status                    String   @default("pending") // pending | approved | changes_requested | blocked
+  reviewedAt                DateTime?
+  createdAt                 DateTime @default(now())
+  updatedAt                 DateTime @updatedAt
+
+  @@index([projectId, status])
+}
+
+model PublishingQueueItem {
+  id                  String   @id @default(cuid())
+  projectId           String
+  project             ProductionProject @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  platform            String   // youtube | facebook | tiktok
+  platformAccountId   String?
+  assetId             String?
+  clipId              String?
+  thumbnailId         String?
+  title               String
+  caption             String?  @db.Text
+  metadataJson        String?  @db.LongText
+  scheduledAt         DateTime?
+  timezone            String   @default("Asia/Dhaka")
+  idempotencyKey      String   @unique
+  status              String   @default("draft") // draft | pending_review | approved | scheduled | publishing | published | failed | retry_pending | cancelled
+  retryCount          Int      @default(0)
+  maxRetries          Int      @default(3)
+  providerVideoId     String?
+  providerPostId      String?
+  processingStatus    String?
+  publishedUrl        String?  @db.Text
+  lastError           String?  @db.Text
+  providerResponseJson String? @db.LongText
+  madeForKidsConfirmed Boolean @default(false)
+  tiktokPrivacyLevel  String?
+  publishedAt         DateTime?
+  createdAt           DateTime @default(now())
+  updatedAt           DateTime @updatedAt
+
+  @@index([projectId, platform])
+  @@index([status, scheduledAt])
+}
+
+model ProductionJob {
+  id               String   @id @default(cuid())
+  projectId        String?
+  project          ProductionProject? @relation(fields: [projectId], references: [id], onDelete: SetNull)
+  jobType          String   // transcription | video_process | clip_extract | thumbnail_render | seo_analyze | publish | analytics_sync | job_recovery
+  targetId         String?
+  idempotencyKey   String   @unique
+  status           String   @default("queued") // queued | running | completed | failed | retry_pending | cancelled
+  lockToken        String?
+  lockedUntil      DateTime?
+  retryCount       Int      @default(0)
+  maxRetries       Int      @default(3)
+  progress         Int      @default(0)
+  payloadJson      String?  @db.LongText
+  resultJson       String?  @db.LongText
+  errorDetail      String?  @db.Text
+  auditHistoryJson String?  @db.LongText
+  startedAt        DateTime?
+  finishedAt       DateTime?
+  createdAt        DateTime @default(now())
+  updatedAt        DateTime @updatedAt
+
+  @@index([status, lockedUntil])
+  @@index([projectId, jobType])
+}
+
+model OrganicGrowthExperiment {
+  id           String   @id @default(cuid())
+  projectId    String
+  project      ProductionProject @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  title        String
+  hypothesis   String   @db.Text
+  variableType String   // opening_hook | thumbnail | title_structure | video_length | presentation_style | series_format
+  controlLabel String
+  variantLabel String
+  status       String   @default("planned") // planned | running | completed | archived
+  winner       String?
+  conclusion   String?  @db.Text
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime @updatedAt
+
+  @@index([projectId, status])
+}
+
+model PlatformAnalyticsRecord {
+  id                  String   @id @default(cuid())
+  projectId           String?
+  project             ProductionProject? @relation(fields: [projectId], references: [id], onDelete: SetNull)
+  publishingItemId    String?
+  platform            String   // youtube | facebook | tiktok
+  externalPostId      String?
+  dataSource          String   @default("manual_import") // youtube_analytics_api | facebook_insights_api | tiktok_research_api | manual_import
+  syncedAt            DateTime @default(now())
+  views               Int      @default(0)
+  reach               Int      @default(0)
+  impressions         Int      @default(0)
+  watchTimeSec        Int      @default(0)
+  avgViewDurationSec  Float    @default(0)
+  retentionPct        Float    @default(0)
+  shares              Int      @default(0)
+  saves               Int      @default(0)
+  comments            Int      @default(0)
+  followerDelta       Int      @default(0)
+  trafficSourcesJson  String?  @db.Text
+  lesson              String?  @db.Text
+  createdAt           DateTime @default(now())
+
+  @@index([platform, syncedAt])
+  @@index([projectId])
+}
+
 // ╔══════════════════════════════════════════════════════════════════════════╗
 // ║ MarketingOS / AI-workforce models (integrated in PR #27, 0ab0c7d)        ║
 // ╚══════════════════════════════════════════════════════════════════════════╝
