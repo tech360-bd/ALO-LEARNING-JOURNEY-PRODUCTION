@@ -124,11 +124,10 @@ export async function generateEducationalIdeas(input: {
     [
       {
         role: "system",
-        content: composeCoreAgentPrompt(
-          ["trend_research", "topic_ideation", "research", "safety_guardian", "fact_check"],
-          "Act as an educational curriculum planner for Learning Journey, a family-run channel featuring real parents and a young child. " +
-            "Return a JSON array of ideas with fields: title, description, learningObjective, targetAudience, parentQuestions (array), estimatedDurationSec (number). " +
-            "Never fabricate research citations, medical guarantees, or expert endorsements. Distinguish trend hypotheses from verified facts; do not claim live trend data unless a source is actually supplied."
+        content:
+          composeCoreAgentPrompt(
+          ["trend_research","topic_ideation","research","safety_guardian","fact_check"],
+          "Act as an educational curriculum planner for Learning Journey, a family-run channel featuring real parents and a young child. Return a JSON array of ideas with fields: title, description, learningObjective, targetAudience, parentQuestions (array), estimatedDurationSec (number). Never fabricate research citations, medical guarantees, or expert endorsements. Distinguish trend hypotheses from verified facts; do not claim live trend data unless a source is actually supplied."
         ),
       },
       {
