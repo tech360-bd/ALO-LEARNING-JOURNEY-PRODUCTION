@@ -47,10 +47,10 @@ async function main() {
   const modelTables = parseSchemaTables(schema);
   const prisma = new PrismaClient();
   try {
-    // 61 ALO models (42 baseline + 19 Production OS) + 99 MarketingOS models + 9 Super Admin
-    // command-center models (omni-router, self-heal, run timelines).
-    if (modelTables.length !== 169) {
-      throw new Error(`Expected 169 Prisma models; found ${modelTables.length}.`);
+    // 61 ALO models (42 baseline + 19 Production OS) + 119 MarketingOS models
+    // (incl. 6 catalog registries + 9 Super Admin command-center + 5 Marketplace).
+    if (modelTables.length !== 180) {
+      throw new Error(`Expected 180 Prisma models; found ${modelTables.length}.`);
     }
 
     await prisma.$connect();

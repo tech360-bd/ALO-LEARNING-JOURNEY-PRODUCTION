@@ -9,27 +9,27 @@
 -- Mirrors the Prisma models appended at the bottom of prisma/schema.prisma.
 -- ============================================================================
 
-CREATE TABLE IF NOT EXISTS `OrganisationDepartment` (
+CREATE TABLE `OrganisationDepartment` (
   `id`                  VARCHAR(191) NOT NULL,
   `companyId`           VARCHAR(191) NOT NULL,
-  `catalogueId`         INT NOT NULL,
+  `catalogueId`         INTEGER NOT NULL,
   `name`                VARCHAR(191) NOT NULL,
   `group`               VARCHAR(64) NOT NULL,
   `directorUserId`      VARCHAR(191) NULL,
   `aiManagerAgentId`    VARCHAR(191) NULL,
-  `agentCountTarget`    INT NOT NULL DEFAULT 20,
-  `employeeCountTarget` INT NOT NULL DEFAULT 20,
+  `agentCountTarget`    INTEGER NOT NULL DEFAULT 20,
+  `employeeCountTarget` INTEGER NOT NULL DEFAULT 20,
   `status`              VARCHAR(24) NOT NULL DEFAULT 'planned',
-  `config`              TEXT NOT NULL,
+  `config`              TEXT NOT NULL DEFAULT ('{}'),
   `createdAt`           DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
   `updatedAt`           DATETIME(3) NOT NULL,
   PRIMARY KEY (`id`),
-  UNIQUE KEY `OrganisationDepartment_companyId_catalogueId_key` (`companyId`, `catalogueId`),
-  KEY `OrganisationDepartment_companyId_group_idx` (`companyId`, `group`),
-  KEY `OrganisationDepartment_companyId_status_idx` (`companyId`, `status`)
-) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+  UNIQUE INDEX `OrganisationDepartment_companyId_catalogueId_key` (`companyId`, `catalogueId`),
+  INDEX `OrganisationDepartment_companyId_group_idx` (`companyId`, `group`),
+  INDEX `OrganisationDepartment_companyId_status_idx` (`companyId`, `status`)
+) DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
 
-CREATE TABLE IF NOT EXISTS `SkillAssignment` (
+CREATE TABLE `SkillAssignment` (
   `id`              VARCHAR(191) NOT NULL,
   `companyId`       VARCHAR(191) NOT NULL,
   `skillId`         VARCHAR(96) NOT NULL,
@@ -38,22 +38,22 @@ CREATE TABLE IF NOT EXISTS `SkillAssignment` (
   `holderType`      VARCHAR(16) NOT NULL,
   `holderId`        VARCHAR(191) NOT NULL,
   `evaluationTest`  TEXT NULL,
-  `evaluationScore` FLOAT NULL,
+  `evaluationScore` DOUBLE NULL,
   `evidenceUrl`     VARCHAR(512) NULL,
   `assignedById`    VARCHAR(191) NULL,
   `status`          VARCHAR(16) NOT NULL DEFAULT 'active',
   `createdAt`       DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
   `updatedAt`       DATETIME(3) NOT NULL,
   PRIMARY KEY (`id`),
-  UNIQUE KEY `SkillAssignment_companyId_holderType_holderId_skillId_key` (`companyId`, `holderType`, `holderId`, `skillId`),
-  KEY `SkillAssignment_companyId_skillId_idx` (`companyId`, `skillId`),
-  KEY `SkillAssignment_companyId_holderType_holderId_idx` (`companyId`, `holderType`, `holderId`)
-) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+  UNIQUE INDEX `SkillAssignment_companyId_holderType_holderId_skillId_key` (`companyId`, `holderType`, `holderId`, `skillId`),
+  INDEX `SkillAssignment_companyId_skillId_idx` (`companyId`, `skillId`),
+  INDEX `SkillAssignment_companyId_holderType_holderId_idx` (`companyId`, `holderType`, `holderId`)
+) DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
 
-CREATE TABLE IF NOT EXISTS `IntegrationRecord` (
+CREATE TABLE `IntegrationRecord` (
   `id`                 VARCHAR(191) NOT NULL,
   `companyId`          VARCHAR(191) NOT NULL,
-  `catalogueId`        INT NOT NULL,
+  `catalogueId`        INTEGER NOT NULL,
   `repoName`           VARCHAR(128) NOT NULL,
   `githubUrl`          VARCHAR(512) NOT NULL,
   `category`           VARCHAR(48) NOT NULL,
@@ -68,20 +68,20 @@ CREATE TABLE IF NOT EXISTS `IntegrationRecord` (
   `createdAt`          DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
   `updatedAt`          DATETIME(3) NOT NULL,
   PRIMARY KEY (`id`),
-  UNIQUE KEY `IntegrationRecord_companyId_catalogueId_key` (`companyId`, `catalogueId`),
-  KEY `IntegrationRecord_companyId_integrationStatus_idx` (`companyId`, `integrationStatus`),
-  KEY `IntegrationRecord_companyId_category_idx` (`companyId`, `category`)
-) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+  UNIQUE INDEX `IntegrationRecord_companyId_catalogueId_key` (`companyId`, `catalogueId`),
+  INDEX `IntegrationRecord_companyId_integrationStatus_idx` (`companyId`, `integrationStatus`),
+  INDEX `IntegrationRecord_companyId_category_idx` (`companyId`, `category`)
+) DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
 
-CREATE TABLE IF NOT EXISTS `MonitoredSite` (
+CREATE TABLE `MonitoredSite` (
   `id`            VARCHAR(191) NOT NULL,
   `companyId`     VARCHAR(191) NOT NULL,
   `label`         VARCHAR(128) NOT NULL,
   `url`           VARCHAR(512) NOT NULL,
   `siteType`      VARCHAR(24) NOT NULL DEFAULT 'public',
   `bearerToken`   VARCHAR(512) NULL,
-  `crawlLinks`    INT NOT NULL DEFAULT 0,
-  `timeoutMs`     INT NOT NULL DEFAULT 8000,
+  `crawlLinks`    INTEGER NOT NULL DEFAULT 0,
+  `timeoutMs`     INTEGER NOT NULL DEFAULT 8000,
   `scheduleCron`  VARCHAR(64) NULL,
   `isEnabled`     BOOLEAN NOT NULL DEFAULT TRUE,
   `lastCheckedAt` DATETIME(3) NULL,
@@ -89,44 +89,44 @@ CREATE TABLE IF NOT EXISTS `MonitoredSite` (
   `createdAt`     DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
   `updatedAt`     DATETIME(3) NOT NULL,
   PRIMARY KEY (`id`),
-  KEY `MonitoredSite_companyId_isEnabled_idx` (`companyId`, `isEnabled`),
-  KEY `MonitoredSite_scheduleCron_idx` (`scheduleCron`)
-) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+  INDEX `MonitoredSite_companyId_isEnabled_idx` (`companyId`, `isEnabled`),
+  INDEX `MonitoredSite_scheduleCron_idx` (`scheduleCron`)
+) DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
 
-CREATE TABLE IF NOT EXISTS `WebCheckResult` (
+CREATE TABLE `WebCheckResult` (
   `id`              VARCHAR(191) NOT NULL,
   `companyId`       VARCHAR(191) NOT NULL,
   `monitoredSiteId` VARCHAR(191) NULL,
   `url`             VARCHAR(512) NOT NULL,
   `checkedAt`       DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
   `overallStatus`   VARCHAR(16) NOT NULL,
-  `confidence`      FLOAT NOT NULL,
-  `latencyMs`       INT NOT NULL,
+  `confidence`      DOUBLE NOT NULL,
+  `latencyMs`       INTEGER NOT NULL,
   `itemsJson`       LONGTEXT NOT NULL,
   `evidenceJson`    LONGTEXT NOT NULL,
   `triggeredBy`     VARCHAR(16) NOT NULL DEFAULT 'manual',
   `createdAt`       DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
   PRIMARY KEY (`id`),
-  KEY `WebCheckResult_companyId_url_checkedAt_idx` (`companyId`, `url`, `checkedAt`),
-  KEY `WebCheckResult_monitoredSiteId_idx` (`monitoredSiteId`)
-) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+  INDEX `WebCheckResult_companyId_url_checkedAt_idx` (`companyId`, `url`, `checkedAt`),
+  INDEX `WebCheckResult_monitoredSiteId_idx` (`monitoredSiteId`)
+) DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
 
-CREATE TABLE IF NOT EXISTS `WorkforceDailyMetric` (
+CREATE TABLE `WorkforceDailyMetric` (
   `id`                    VARCHAR(191) NOT NULL,
   `companyId`             VARCHAR(191) NOT NULL,
   `day`                   DATE NOT NULL,
-  `totalEligible`         INT NOT NULL DEFAULT 0,
-  `aiAssigned`            INT NOT NULL DEFAULT 0,
-  `aiCompleted`           INT NOT NULL DEFAULT 0,
-  `humanAssisted`         INT NOT NULL DEFAULT 0,
-  `humanOnly`             INT NOT NULL DEFAULT 0,
-  `failedTasks`           INT NOT NULL DEFAULT 0,
-  `reworkCount`           INT NOT NULL DEFAULT 0,
-  `approvalRate`          FLOAT NOT NULL DEFAULT 0,
-  `avgCompletionMinutes`  FLOAT NOT NULL DEFAULT 0,
-  `aiShare`               FLOAT NOT NULL DEFAULT 0,
+  `totalEligible`         INTEGER NOT NULL DEFAULT 0,
+  `aiAssigned`            INTEGER NOT NULL DEFAULT 0,
+  `aiCompleted`           INTEGER NOT NULL DEFAULT 0,
+  `humanAssisted`         INTEGER NOT NULL DEFAULT 0,
+  `humanOnly`             INTEGER NOT NULL DEFAULT 0,
+  `failedTasks`           INTEGER NOT NULL DEFAULT 0,
+  `reworkCount`           INTEGER NOT NULL DEFAULT 0,
+  `approvalRate`          DOUBLE NOT NULL DEFAULT 0,
+  `avgCompletionMinutes`  DOUBLE NOT NULL DEFAULT 0,
+  `aiShare`               DOUBLE NOT NULL DEFAULT 0,
   `computedAt`            DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
   PRIMARY KEY (`id`),
-  UNIQUE KEY `WorkforceDailyMetric_companyId_day_key` (`companyId`, `day`),
-  KEY `WorkforceDailyMetric_companyId_day_idx` (`companyId`, `day`)
-) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+  UNIQUE INDEX `WorkforceDailyMetric_companyId_day_key` (`companyId`, `day`),
+  INDEX `WorkforceDailyMetric_companyId_day_idx` (`companyId`, `day`)
+) DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;

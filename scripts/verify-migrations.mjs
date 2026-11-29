@@ -210,8 +210,8 @@ const modelOffsets = new Map([...schema.matchAll(/^model\s+(\w+)\s*\{/gm)].map((
 const aloModels = models.filter((name) => modelOffsets.get(name) < marketingOsMarker);
 const marketingOsModels = models.filter((name) => modelOffsets.get(name) > marketingOsMarker);
 assert(aloModels.length === 61, `Expected 61 ALO Prisma models; found ${aloModels.length}.`);
-assert(marketingOsModels.length === 108, `Expected 108 MarketingOS Prisma models; found ${marketingOsModels.length}.`);
-assert(models.length === 169, `Expected 169 Prisma models; found ${models.length}.`);
+assert(marketingOsModels.length === 119, `Expected 119 MarketingOS Prisma models; found ${marketingOsModels.length}.`);
+assert(models.length === 180, `Expected 180 Prisma models; found ${models.length}.`);
 assert(new Set(models).size === models.length, "Duplicate Prisma model names found.");
 assert(models.includes("Lead") && models.includes("MarketingLead"), "Admissions Lead and MarketingLead must remain separate models.");
 
@@ -233,11 +233,13 @@ const expectedDirectories = [
   "20261010000001_admin_otp_challenges",
   "20261018000000_v2_additive_mysql_tables",
   "20261111000000_marketingos_workforce_tables",
+  "20261123000000_alo_master_catalog_registries",
   "20261124000000_social_publish_claims",
   "20261125000000_super_admin_omni_selfheal",
   "20261128000000_learning_journey_production_os",
+  "20261128000000_marketplace_and_business_directory",
 ];
-assert(JSON.stringify(directories) === JSON.stringify(expectedDirectories), "Migration directories differ from the reviewed nine-migration MySQL chain.");
+assert(JSON.stringify(directories) === JSON.stringify(expectedDirectories), "Migration directories differ from the reviewed eleven-migration MySQL chain.");
 assert(readFileSync(lockPath, "utf8").trim() === 'provider = "mysql"', "Migration lock provider is not exactly MySQL.");
 
 const addedModels = new Set([
@@ -260,16 +262,28 @@ const superAdminModels = new Set([
   "SelfHealFinding", "SelfHealLearning", "OmniProviderHealth", "OmniRouterState",
   "SuperAdminRun", "SuperAdminRunEvent",
 ]);
+// ALO master catalog registries (additive; migration 20261123000000).
+const catalogModels = new Set([
+  "OrganisationDepartment", "SkillAssignment", "IntegrationRecord",
+  "MonitoredSite", "WebCheckResult", "WorkforceDailyMetric",
+]);
+// Marketing & Business Marketplace (additive; migration 20261128000000_marketplace).
+const marketplaceModels = new Set([
+  "MarketplaceProvider", "MarketplaceProject", "MarketplaceProjectAccess",
+  "MarketplaceConnection", "MarketplaceAuditLog",
+]);
 const expectedByMigration = new Map([
   ["20261001000000_initial_baseline", { expected: aloModels.filter((name) => !addedModels.has(name) && !admissionsModels.has(name) && !otpModels.has(name) && !productionOsModels.has(name)), extra: ["_FamilyProfileToFamilyProject"], baseline: true }],
   ["20261007000000_human_avatar_ownership", { models: ["HumanAvatar", "AvatarVideo"] }],
   ["20261010000000_admissions_crm_quotes", { models: [...admissionsModels] }],
   ["20261010000001_admin_otp_challenges", { models: [...otpModels] }],
   ["20261018000000_v2_additive_mysql_tables", { models: ["Client", "Project", "Invoice", "MarketingCampaign", "MarketingLead", "OtpRequest", "VoiceGeneration", "AudioTranscription"] }],
-  ["20261111000000_marketingos_workforce_tables", { models: marketingOsModels.filter((name) => !superAdminModels.has(name)) }],
+  ["20261111000000_marketingos_workforce_tables", { models: marketingOsModels.filter((name) => !superAdminModels.has(name) && !catalogModels.has(name) && !marketplaceModels.has(name)) }],
+  ["20261123000000_alo_master_catalog_registries", { models: [...catalogModels] }],
   ["20261124000000_social_publish_claims", { models: [], alterOnly: true }],
   ["20261125000000_super_admin_omni_selfheal", { models: [...superAdminModels] }],
   ["20261128000000_learning_journey_production_os", { models: [...productionOsModels] }],
+  ["20261128000000_marketplace_and_business_directory", { models: [...marketplaceModels] }],
 ]);
 
 const createdTables = new Set();
@@ -396,4 +410,4 @@ assert(familyJoin.relations.length === 2 && familyJoin.relations.every((relation
 const avatarMigration = readMigration("20261007000000_human_avatar_ownership").executableSql;
 assert(/REFERENCES\s+`HumanAvatar`\s*\(`id`\)\s+ON\s+DELETE\s+RESTRICT/i.test(avatarMigration), "AvatarVideo FK must restrict deletion to preserve associated video records.");
 
-console.log(`PASS: ${models.length} Prisma models, ${checkedColumns} scalar column types, indexes, unique constraints, primary keys, foreign keys, and one implicit relation table match nine additive MySQL migrations; ${checkedDefaults} TEXT expression defaults use the form MySQL 8 reports to Prisma; no destructive SQL found.`);
+console.log(`PASS: ${models.length} Prisma models, ${checkedColumns} scalar column types, indexes, unique constraints, primary keys, foreign keys, and one implicit relation table match eleven additive MySQL migrations; ${checkedDefaults} TEXT expression defaults use the form MySQL 8 reports to Prisma; no destructive SQL found.`);
