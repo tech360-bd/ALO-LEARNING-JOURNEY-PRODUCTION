@@ -22,6 +22,7 @@ import {
 } from "@/lib/auth-config";
 import { readBearerToken } from "@/lib/bearer-auth";
 import { verifyAdminCredentials } from "@/lib/admin-password";
+import { rateLimiter } from "@/lib/security";
 import { SignJWT, jwtVerify } from "jose";
 import type { Prisma } from '@prisma/client';
 import { db } from '@/lib/db';
@@ -61,8 +62,20 @@ export const authOptions: NextAuthOptions = {
       async authorize(credentials) {
         const email = credentials?.email ?? "";
         const password = credentials?.password ?? "";
-        if (!isAdminAuthenticationConfigured() || !verifyAdminCredentials(email, password)) return null;
-        if (isAdminOtpRequired() && !await consumeAdminOtp(credentials?.otp ?? "")) return null;
+        const throttleKey = `admin-login:${email.trim().toLowerCase() || "unknown"}`;
+        const limit = rateLimiter(throttleKey, { maxRequests: 10, windowMs: 15 * 60 * 1000 });
+        if (!limit.allowed) {
+          console.warn(`[auth] Admin sign-in temporarily throttled for ${email ? "provided email" : "empty email"}.`);
+          return null;
+        }
+        if (!isAdminAuthenticationConfigured() || !verifyAdminCredentials(email, password)) {
+          console.warn("[auth] Invalid administrator sign-in attempt.");
+          return null;
+        }
+        if (isAdminOtpRequired() && !await consumeAdminOtp(credentials?.otp ?? "")) {
+          console.warn("[auth] Administrator sign-in rejected due to invalid OTP.");
+          return null;
+        }
         return {
           id: DEV_OWNER_ID,
           name: "ALO Administrator",

@@ -244,8 +244,23 @@ async function resolveServedRelease() {
  * production before this query is served.
  */
 export async function GET(request: Request) {
+  const url = new URL(request.url);
+  if (url.searchParams.get("probe") === "live") {
+    const release = await resolveServedRelease();
+    return NextResponse.json(
+      {
+        status: "alive",
+        httpStatus: 200,
+        checkedAt: new Date().toISOString(),
+        releaseSha: release.sha,
+        release: release.shortSha,
+      },
+      { status: 200, headers: { "Cache-Control": "no-store" } },
+    );
+  }
+
   const results: Check[] = [];
-  const detailsRequested = new URL(request.url).searchParams.get("details") === "1";
+  const detailsRequested = url.searchParams.get("details") === "1";
   await checkCoreConfiguration(results);
 
   if (detailsRequested) {
