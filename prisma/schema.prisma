@@ -3960,4 +3960,147 @@ model SuperAdminRunEvent {
   createdAt DateTime @default(now())
 
   @@unique([runId, seq])
+
+// ============================================================================
+// ALO EDUCATION — Additive registry models (master prompt Sections 4–12, 17)
+//
+// These models are ADDITIVE only. They do not alter any existing model.
+// Migration: 20261123000000_alo_master_catalog_registries
+// ============================================================================
+
+/// A registered instance of one of the 100 departments (Section 4) inside
+/// a tenant. The catalogue row in departments-100.ts is referenced by
+/// `catalogueId` (1..100). One tenant can have many department instances.
+model OrganisationDepartment {
+  id            String   @id @default(cuid())
+  companyId     String
+  catalogueId   Int                                  // FK to DEPARTMENTS_100[catalogueId]
+  name          String                               // denormalised for fast listing
+  group         String   @db.VarChar(64)             // one of the 10 official groups
+  directorUserId String?                              // human director (User.id)
+  aiManagerAgentId String?                           // AI Department Manager (AiAgent.id)
+  agentCountTarget Int      @default(20)              // Section 5: ~20 agents/dept
+  employeeCountTarget Int   @default(20)              // Section 5: ~20 employees/dept
+  status        String   @default("planned") @db.VarChar(24) // planned | active | suspended
+  config        String   @default(dbgenerated("(_utf8mb4\\'{}\\')")) @db.Text
+  createdAt     DateTime @default(now())
+  updatedAt     DateTime @updatedAt
+
+  @@unique([companyId, catalogueId])
+  @@index([companyId, group])
+  @@index([companyId, status])
 }
+
+/// A registered skill assignment (Section 6). Skill *definitions* live in
+/// skills-registry.ts (read-only); this table records which agent/employee
+/// holds the skill and at what proficiency, with the evaluation evidence.
+model SkillAssignment {
+  id              String   @id @default(cuid())
+  companyId       String
+  skillId         String   @db.VarChar(96)            // FK to SKILLS_REGISTRY[].id (slug)
+  skillName       String   @db.VarChar(128)
+  proficiency     String   @default("Beginner") @db.VarChar(16) // Beginner|Intermediate|Advanced|Expert
+  holderType      String   @db.VarChar(16)            // agent | employee | user
+  holderId        String
+  evaluationTest  String?  @db.Text                   // description of the test taken
+  evaluationScore Float?                              // 0..100
+  evidenceUrl     String?  @db.VarChar(512)
+  assignedById    String?
+  status          String   @default("active") @db.VarChar(16) // active | revoked | pending
+  createdAt       DateTime @default(now())
+  updatedAt       DateTime @updatedAt
+
+  @@unique([companyId, holderType, holderId, skillId])
+  @@index([companyId, skillId])
+  @@index([companyId, holderType, holderId])
+}
+
+/// Per-tenant status of one of the 117 candidate integrations
+/// (Sections 9 + 10). The catalogue row in integration-registry-117.ts
+/// is referenced by `catalogueId` (1..117). This row records the tenant's
+/// installation + audit status for that integration.
+model IntegrationRecord {
+  id               String   @id @default(cuid())
+  companyId        String
+  catalogueId      Int                                  // FK to INTEGRATION_REGISTRY_117[catalogueId]
+  repoName        String   @db.VarChar(128)
+  githubUrl       String   @db.VarChar(512)
+  category        String   @db.VarChar(48)
+  integrationStatus String @default("candidate") @db.VarChar(16) // candidate|audited|selected|installed|optional|deferred
+  integrationMethod String @db.VarChar(32)
+  licence         String   @db.VarChar(48)
+  commercialUse   String   @db.VarChar(16)              // allowed|restricted|unknown
+  auditNotes      String?  @db.Text
+  lastAuditedAt   DateTime?
+  installedAt     DateTime?
+  health          String   @default("unknown") @db.VarChar(16) // unknown|healthy|degraded|down
+  createdAt       DateTime @default(now())
+  updatedAt       DateTime @updatedAt
+
+  @@unique([companyId, catalogueId])
+  @@index([companyId, integrationStatus])
+  @@index([companyId, category])
+}
+
+/// A website or application monitored by the Web Intelligence service
+/// (Section 12). Authorised URLs only — stored per tenant.
+model MonitoredSite {
+  id           String   @id @default(cuid())
+  companyId    String
+  label        String   @db.VarChar(128)
+  url          String   @db.VarChar(512)
+  siteType     String   @default("public") @db.VarChar(24) // public|staging|app
+  bearerToken  String?  @db.VarChar(512)                  // optional, for staging
+  crawlLinks   Int      @default(0)                         // 0..50
+  timeoutMs    Int      @default(8000)
+  scheduleCron String?  @db.VarChar(64)                     // e.g. "0 */6 * * *"
+  isEnabled    Boolean  @default(true)
+  lastCheckedAt DateTime?
+  lastStatus   String?  @db.VarChar(16)                    // pass|warn|fail|skipped
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime @updatedAt
+
+  @@index([companyId, isEnabled])
+  @@index([scheduleCron])
+}
+
+/// Persisted result of one web-intelligence check run.
+model WebCheckResult {
+  id            String   @id @default(cuid())
+  companyId     String
+  monitoredSiteId String?
+  url           String   @db.VarChar(512)
+  checkedAt     DateTime @default(now())
+  overallStatus String   @db.VarChar(16)                   // pass|warn|fail|skipped
+  confidence    Float
+  latencyMs     Int
+  itemsJson     String   @db.LongText                       // JSON: CheckResultItem[]
+  evidenceJson  String   @db.LongText                       // JSON: evidence[]
+  triggeredBy   String   @default("manual") @db.VarChar(16) // manual|schedule|deploy
+  createdAt     DateTime @default(now())
+
+  @@index([companyId, url, checkedAt])
+  @@index([monitoredSiteId])
+}
+
+/// Headline counters for the 70% AI-handled-work target (Section 17).
+/// One row per tenant per day. Updated by the workforce engine; never
+/// fabricated — every count derives from real task records.
+model WorkforceDailyMetric {
+  id              String   @id @default(cuid())
+  companyId       String
+  day             DateTime @db.Date
+  totalEligible   Int      @default(0)
+  aiAssigned     Int      @default(0)
+  aiCompleted    Int      @default(0)
+  humanAssisted Int      @default(0)
+  humanOnly     Int      @default(0)
+  failedTasks   Int      @default(0)
+  reworkCount   Int      @default(0)
+  approvalRate  Float    @default(0)                        // 0..1
+  avgCompletionMinutes Float @default(0)
+  aiShare       Float    @default(0)                        // aiCompleted / totalEligible
+  computedAt    DateTime @default(now())
+
+  @@unique([companyId, day])
+  @@index([companyId, day])
