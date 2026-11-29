@@ -29,14 +29,12 @@ export const GET = withAuth(async (request: Request) => {
   let total = 0;
   try {
     [rows, total] = await Promise.all([
-      // @ts-expect-error Prisma client type is generated at build time
       db.agentEmployee.findMany({
         where,
         orderBy: { createdAt: "desc" },
         skip: (page - 1) * limit,
         take: limit,
       }),
-      // @ts-expect-error Prisma client type is generated at build time
       db.agentEmployee.count({ where }),
     ]);
   } catch (err: unknown) {

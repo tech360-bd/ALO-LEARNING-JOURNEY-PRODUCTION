@@ -33,7 +33,6 @@ export const GET = withAuth(async (request: Request) => {
   let total = 0;
   try {
     [rows, total] = await Promise.all([
-      // @ts-expect-error Prisma client type is generated at build time
       db.aiAgent.findMany({
         where,
         select: {
@@ -50,7 +49,6 @@ export const GET = withAuth(async (request: Request) => {
         skip: (page - 1) * limit,
         take: limit,
       }),
-      // @ts-expect-error Prisma client type is generated at build time
       db.aiAgent.count({ where }),
     ]);
   } catch (err: unknown) {
