@@ -1,11 +1,35 @@
-# Growth OS Release Readiness & Rollback Plan (Phase 9)
+# Growth OS Release Readiness, Migration Plan & Rollback Guide
 
-- **Branch:** `arena/910dafda-alo-learning-journey-productio` (based on `27ee110`, PR #54; `main` and draft PR #55 left untouched).
-- **Database Parity:** Zero new migrations added — reuses existing 169-model MySQL schema verified by `npm run verify:migrations`.
-- **Verification Gate:** `npm run typecheck`, `npm run lint`, `npm test` (including `tests/growth-os.test.mjs`), `npm run verify:migrations`, `npm run verify:workflows`, and `npm run build` must all pass before release.
-- **Owner Approvals Required Before Production Activation:**
-  1. Connect & authorize Google OAuth (`GOOGLE_OAUTH_CLIENT_ID`/`SECRET`) and Meta App (`META_APP_ID`/`SECRET`) for live Facebook Reels / Instagram Reels / YouTube / Search Console publishing & insights.
-  2. Set `PIPER_MODEL_PATH` / `PIPER_HTTP_URL` on VPS if neural Bengali Piper TTS is desired beyond built-in formant/eSpeak speech.
-  3. Approve individual queued videos in `Child Safety & Consent` before publishing publicly.
-  4. Approve VPS deployment & `scripts/deploy-production.sh` (outside sandbox scope).
-- **Rollback Plan:** Revert commits on `arena/910dafda-alo-learning-journey-productio` or switch symlink back to previous release directory (`PREV_TARGET`); no database rollback is needed since no schema migration was added.
+- **Branch:** `arena/910dafda-alo-learning-journey-productio` (PR #54, branched from `main` commit `d550e9c`)
+- **Production Domain / Target:** `https://learn.alolabs.net` · PM2 app `learn` · Expected port `3061` (per `.github/workflows/deploy.yml` and `ecosystem.learn.config.cjs`, subject to live VPS check)
+
+## 1. Accurate Database & Migration Comparison (vs `main` `d550e9c`)
+
+Previously, release notes stated "zero new migrations" relative to intermediate commit `27ee110`. **Relative to `main` (`d550e9c`), PR #54 DOES introduce one additive migration:**
+
+- **Migration:** `prisma/migrations/20261128000000_learning_journey_production_os/migration.sql` (441 lines)
+- **Tables Created (19 additive tables, 0 alterations, 0 destructive statements):**
+  `ProductionProject`, `ResearchSource`, `EducationalClaim`, `ProductionScript`, `ScriptVersion`, `ProductionStoryboard`, `StoryboardScene`, `PresenterConsent`, `ProductionMediaAsset`, `MediaAssetVersion`, `VideoTranscript`, `VideoClip`, `ThumbnailAsset`, `VideoSeoRecord`, `ChildSafetyReview`, `PublishingQueueItem`, `ProductionJob`, `OrganicGrowthExperiment`, `PlatformAnalyticsRecord`.
+- **Existing Production Data Compatibility:** Safe additive-only DDL (`CREATE TABLE ... IF NOT EXISTS`-equivalent fresh tables); zero existing tables, columns, rows, or enums are modified or dropped.
+- **Verification:** `npm run verify:migrations` verifies schema/migration parity (`169` models, `2207` scalar columns, `9` migrations); CI also runs `scripts/test-migrations.mjs` (double-apply + drift check against disposable MySQL) and `scripts/test-backup-restore.mjs`.
+
+## 2. Explicit Production Migration & Backup Plan (Requires Owner Approval)
+
+Do **not** run against production without explicit owner approval and GitHub `production` environment review:
+
+1. **Backup First:** Take and verify a full compressed `mysqldump --single-transaction` backup (`deploy/backup.sh` / `scripts/deploy-production.sh`) and confirm restore integrity on an isolated database (`VPS_RESTORE_TEST_SHA`).
+2. **Preflight:** Run `.github/workflows/deploy.yml` in `mode=preflight-only` to verify Tailscale connectivity, SSH host key, and `mysql` reachability.
+3. **Apply Migration:** Execute `npx prisma migrate deploy` (never `prisma db push` or `migrate reset`) against the backed-up MySQL database.
+4. **Verify Health & Auth:** Confirm PM2 process `learn` is `online`, `GET /api/health` returns HTTP `200`, `GET /api/health?probe=live` returns HTTP `200`, and `/login` authenticates without leaking internal environment details.
+
+## 3. Rollback & Recovery Instructions
+
+1. **Application Code Rollback:** Switch the atomic release symlink back to `PREV_TARGET` (`scripts/deploy-production.sh` rollback target) and run `pm2 reload learn --update-env`.
+2. **Database Recovery:** Because `20261128000000_learning_journey_production_os` is strictly additive (19 new tables, zero modified existing tables), rolling back application code leaves existing Learning Journey, CRM, MarketingOS, and Voice tables untouched. If full schema reversion is required, restore from the pre-deploy `mysqldump` snapshot taken in Step 1.
+
+## 4. Required Owner Approvals & Environment Setup Before Production Activation
+
+1. Merge PR #54 to `main` (reconciled with PR #55 canonical Core Agent bridge).
+2. Configure server-side PM2 env / `.env` (escaped `scrypt\$…\$…` if in `.env`) for `DATABASE_URL`, `NEXTAUTH_SECRET`, `ADMIN_EMAIL`, `ADMIN_PASSWORD_HASH`, `JWT_SECRET`, `VAULT_MASTER_KEY`, and `ADMIN_OTP_REQUIRED`.
+3. Authorize Google OAuth (`GOOGLE_OAUTH_CLIENT_ID`/`SECRET`) and Meta App (`META_APP_ID`/`SECRET`) for live publishing & analytics (currently `NOT VERIFIED` without live credentials).
+4. Approve `.github/workflows/deploy.yml` in GitHub `production` environment (`VPS_DEPLOY_ENABLED=true`).

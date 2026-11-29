@@ -2,7 +2,7 @@
 
 Generated from the root App Router with `node scripts/route-inventory.mjs`. These are declarations, not live endpoint checks. Implicit framework methods are not counted.
 
-## Pages (6)
+## Pages (7)
 
 - `/`
 - `/contact`
@@ -10,8 +10,9 @@ Generated from the root App Router with `node scripts/route-inventory.mjs`. Thes
 - `/login`
 - `/marketingos`
 - `/super-admin`
+- `/watch/[slug]`
 
-## API routes (336)
+## API routes (352)
 
 | Path | Explicit HTTP exports |
 | --- | --- |
@@ -165,6 +166,19 @@ Generated from the root App Router with `node scripts/route-inventory.mjs`. Thes
 | `/api/partners/[id]` | GET, PATCH, DELETE |
 | `/api/payments` | GET, POST |
 | `/api/payments/[id]` | GET, PATCH, DELETE |
+| `/api/production/content-factory` | GET, POST |
+| `/api/production/growth-control` | GET, POST |
+| `/api/production/ideas-research` | GET, POST |
+| `/api/production/media` | GET, POST |
+| `/api/production/media/[versionId]` | GET |
+| `/api/production/projects` | GET, POST |
+| `/api/production/projects/[id]` | GET, PATCH, DELETE |
+| `/api/production/publishing` | GET, POST |
+| `/api/production/safety` | GET, POST |
+| `/api/production/scripts` | GET, POST |
+| `/api/production/seo` | GET, POST |
+| `/api/production/trends` | GET, POST |
+| `/api/production/video-factory` | GET, POST |
 | `/api/programs` | GET, POST |
 | `/api/programs/[id]` | GET, PATCH, DELETE |
 | `/api/protective-review` | POST |
@@ -280,7 +294,9 @@ Generated from the root App Router with `node scripts/route-inventory.mjs`. Thes
 | `/api/v1/integrations/[provider]/callback` | GET |
 | `/api/v1/integrations/[provider]/connections/[connectionId]/discover` | POST |
 | `/api/v1/integrations/[provider]/connections/[connectionId]/missing-fields` | GET |
+| `/api/v1/integrations/[provider]/connections/[connectionId]/refresh` | POST |
 | `/api/v1/integrations/[provider]/connections/[connectionId]/resources` | POST |
+| `/api/v1/integrations/[provider]/connections/[connectionId]/revoke` | POST |
 | `/api/v1/integrations/[provider]/connections/[connectionId]/status` | GET |
 | `/api/v1/integrations/[provider]/connections/[connectionId]/validate` | POST |
 | `/api/v1/integrations/[provider]/credentials` | POST |
@@ -351,3 +367,4 @@ Generated from the root App Router with `node scripts/route-inventory.mjs`. Thes
 | `/api/workforce/stats` | GET |
 | `/api/workforce/tasks` | GET, POST |
 | `/api/workforce/tasks/[id]` | GET |
+| `/video-sitemap.xml` | GET |

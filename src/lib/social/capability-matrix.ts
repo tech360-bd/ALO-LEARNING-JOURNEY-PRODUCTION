@@ -1,5 +1,6 @@
 import { db } from "@/lib/db";
 import { decryptSecret } from "@/lib/vault";
+import { refreshOAuthConnectionToken } from "@/lib/oauth-lifecycle";
 
 export interface PlatformCapabilitySpec {
   platform: "youtube" | "facebook" | "tiktok";
@@ -127,7 +128,21 @@ export async function resolvePlatformCredential(
   });
 
   if (integration) {
-    const tokenRow = integration.secrets.find((s) => s.kind === "access_token");
+    if (
+      integration.refreshSupported &&
+      integration.tokenExpiresAt &&
+      integration.tokenExpiresAt.getTime() < Date.now() + 60_000
+    ) {
+      await refreshOAuthConnectionToken({
+        integrationId: integration.id,
+        companyId: integration.companyId,
+      }).catch(() => undefined);
+    }
+
+    const tokenRow =
+      (await db.integrationSecret.findUnique({
+        where: { integrationId_kind: { integrationId: integration.id, kind: "access_token" } },
+      })) ?? integration.secrets.find((s) => s.kind === "access_token");
     if (tokenRow) {
       try {
         const accessToken = decryptSecret(tokenRow.ciphertext);

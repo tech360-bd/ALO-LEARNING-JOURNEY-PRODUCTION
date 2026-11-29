@@ -1,15 +1,17 @@
 import { NextResponse } from "next/server";
-import { db } from "@/lib/db";
 import { requireOwnerOrResponse } from "@/lib/auth";
 import {
+  cancelProductionJob,
   dispatchNextProductionJob,
   generateGrowthControlSummary,
+  listProductionJobs,
 } from "@/lib/production/jobs-and-growth";
 import {
   runContentRepurposingWorkflow,
   runSearchOpportunityWorkflow,
   runTrendToVideoMilestone,
 } from "@/lib/production/growth-workflows";
+import { generateGrowthStrategy } from "@/lib/production/strategy-engine";
 import { getFullSocialCapabilityReport } from "@/lib/social/capability-matrix";
 import {
   analyzeContentSeoIntelligence,
@@ -18,16 +20,22 @@ import {
 import { getGrowthCostAndProviderReport } from "@/lib/production/cost-monitor";
 import type { VideoAspectKey } from "@/lib/production/video-factory";
 
-export async function GET() {
+export async function GET(req: Request) {
   const { response } = await requireOwnerOrResponse();
   if (response) return response;
+
+  const url = new URL(req.url);
+  const search = url.searchParams.get("search") ?? undefined;
+  const status = url.searchParams.get("status") ?? undefined;
+  const daysRaw = Number(url.searchParams.get("days") ?? "0");
+  const days = Number.isFinite(daysRaw) && daysRaw > 0 ? daysRaw : undefined;
 
   const [summary, socialMatrix, seoIntelligence, costMonitor, recentJobs] = await Promise.all([
     generateGrowthControlSummary(),
     getFullSocialCapabilityReport(),
     analyzeContentSeoIntelligence(),
     getGrowthCostAndProviderReport(),
-    db.productionJob.findMany({ orderBy: { createdAt: "desc" }, take: 20 }),
+    listProductionJobs({ search, status, days, limit: 30 }),
   ]);
 
   return NextResponse.json({
@@ -96,6 +104,48 @@ export async function POST(req: Request) {
       }
       const audit = await auditPublicUrlTechnicalSeo(body.url.trim());
       return NextResponse.json({ audit });
+    }
+
+    if (body.action === "generate_strategy") {
+      if (typeof body.topic !== "string" || !body.topic.trim()) {
+        return NextResponse.json({ error: "topic is required." }, { status: 400 });
+      }
+      const strategy = await generateGrowthStrategy({
+        topic: body.topic.trim(),
+        category: typeof body.category === "string" ? body.category : undefined,
+        projectId: typeof body.projectId === "string" ? body.projectId : undefined,
+        language: body.language === "en" ? "en" : "bn",
+      });
+      return NextResponse.json({ strategy }, { status: 201 });
+    }
+
+    if (body.action === "cancel_job") {
+      if (typeof body.jobId !== "string" || !body.jobId.trim()) {
+        return NextResponse.json({ error: "jobId is required." }, { status: 400 });
+      }
+      const job = await cancelProductionJob(
+        body.jobId.trim(),
+        typeof body.reason === "string" && body.reason.trim() ? body.reason.trim() : undefined
+      );
+      return NextResponse.json({ job });
+    }
+
+    if (body.action === "export_report") {
+      const [summary, socialMatrix, seoIntelligence, costMonitor, recentJobs] = await Promise.all([
+        generateGrowthControlSummary(),
+        getFullSocialCapabilityReport(),
+        analyzeContentSeoIntelligence(),
+        getGrowthCostAndProviderReport(),
+        listProductionJobs({ limit: 50 }),
+      ]);
+      return NextResponse.json({
+        exportedAt: new Date().toISOString(),
+        summary,
+        socialMatrix,
+        seoIntelligence,
+        costMonitor,
+        recentJobs,
+      });
     }
 
     return NextResponse.json({ error: `Unsupported action: ${body.action}` }, { status: 400 });

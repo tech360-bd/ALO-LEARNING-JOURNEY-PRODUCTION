@@ -45,14 +45,24 @@ export default function GrowthControlTabs({
   const [workflowResult, setWorkflowResult] = useState<any>(null);
   const [searchOppQuery, setSearchOppQuery] = useState("");
 
+  const [jobSearch, setJobSearch] = useState("");
+  const [jobStatus, setJobStatus] = useState("all");
+  const [jobDays, setJobDays] = useState("30");
+  const [strategyTopic, setStrategyTopic] = useState("");
+  const [strategyResult, setStrategyResult] = useState<any>(null);
+
   const loadAll = useCallback(async () => {
+    const qs = new URLSearchParams();
+    if (jobSearch.trim()) qs.set("search", jobSearch.trim());
+    if (jobStatus !== "all") qs.set("status", jobStatus);
+    if (jobDays !== "all") qs.set("days", jobDays);
     const [gRes, tRes] = await Promise.all([
-      fetch("/api/production/growth-control"),
+      fetch(`/api/production/growth-control?${qs.toString()}`),
       fetch("/api/production/trends"),
     ]);
     if (gRes.ok) setControlData(await gRes.json());
     if (tRes.ok) setTrendData(await tRes.json());
-  }, []);
+  }, [jobSearch, jobStatus, jobDays]);
 
   useEffect(() => {
     void loadAll();
@@ -86,6 +96,62 @@ export default function GrowthControlTabs({
       setDiscoverResult(data);
       await loadAll();
       setBanner(`Checked ${data.sources?.length ?? 0} sources; discovered ${data.reports?.length ?? 0} scored topic candidates.`);
+    });
+  }
+
+  async function generateStrategy() {
+    const topic = strategyTopic.trim() || selectedProjectTitle || "UK Student Visa Maintenance Guide 2026";
+    await runBusy(async () => {
+      const res = await fetch("/api/production/growth-control", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          action: "generate_strategy",
+          topic,
+          projectId: selectedProjectId || undefined,
+          language: videoLang,
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || "Strategy generation failed");
+      setStrategyResult(data.strategy);
+      if (data.strategy?.projectId) await onProjectCreated?.(data.strategy.projectId);
+      await loadAll();
+      setBanner(`AI Strategy generated & persisted (Job ${data.strategy?.jobId}, Research links: ${data.strategy?.researchReferences?.length ?? 0}).`);
+    });
+  }
+
+  async function cancelJob(jobId: string) {
+    await runBusy(async () => {
+      const res = await fetch("/api/production/growth-control", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ action: "cancel_job", jobId }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || "Cancel job failed");
+      await loadAll();
+      setBanner(`Job ${jobId} cancelled.`);
+    });
+  }
+
+  async function exportReport() {
+    await runBusy(async () => {
+      const res = await fetch("/api/production/growth-control", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ action: "export_report" }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || "Export failed");
+      const blob = new Blob([JSON.stringify(data, null, 2)], { type: "application/json" });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = `alo-growth-report-${new Date().toISOString().slice(0, 10)}.json`;
+      a.click();
+      URL.revokeObjectURL(url);
+      setBanner("Exported Growth Control JSON report.");
     });
   }
 
@@ -263,13 +329,58 @@ export default function GrowthControlTabs({
               ))}
             </div>
             {controlData?.summary && (
-              <div className="rounded-lg border bg-muted/30 p-3 text-xs space-y-1">
-                <p className="font-semibold">
-                  Source: {controlData.summary.dataSource} · Collected: {new Date(controlData.summary.collectedAt).toLocaleString()}
-                </p>
+              <div className="rounded-lg border bg-muted/30 p-3 text-xs space-y-2">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <p className="font-semibold">
+                    Source: {controlData.summary.dataSource} · Collected: {new Date(controlData.summary.collectedAt).toLocaleString()}
+                  </p>
+                  <Button size="sm" variant="outline" onClick={exportReport} disabled={loading}>
+                    Export Report (JSON)
+                  </Button>
+                </div>
                 <p className="text-muted-foreground">{controlData.summary.honestyNote}</p>
               </div>
             )}
+
+            <div className="rounded-lg border p-3 space-y-2 text-xs">
+              <div className="flex flex-wrap items-center gap-2">
+                <Input className="h-8 max-w-xs" placeholder="Filter run ID, job type, error..." value={jobSearch} onChange={(e) => setJobSearch(e.target.value)} />
+                <select className="h-8 rounded-md border bg-background px-2" value={jobStatus} onChange={(e) => setJobStatus(e.target.value)}>
+                  <option value="all">All statuses</option>
+                  <option value="queued">Queued</option>
+                  <option value="running">Running</option>
+                  <option value="completed">Completed</option>
+                  <option value="retry_pending">Retry pending</option>
+                  <option value="failed">Failed</option>
+                  <option value="cancelled">Cancelled</option>
+                </select>
+                <select className="h-8 rounded-md border bg-background px-2" value={jobDays} onChange={(e) => setJobDays(e.target.value)}>
+                  <option value="7">Last 7 days</option>
+                  <option value="30">Last 30 days</option>
+                  <option value="all">All time</option>
+                </select>
+                <Button size="sm" variant="outline" onClick={() => void loadAll()} disabled={loading}>Apply</Button>
+              </div>
+              <div className="space-y-1.5 max-h-52 overflow-y-auto">
+                {(controlData?.recentJobs ?? []).map((job: any) => (
+                  <div key={job.id} className="flex flex-wrap items-center justify-between gap-2 rounded border px-2.5 py-1.5">
+                    <div className="min-w-0">
+                      <span className="font-mono font-semibold">{job.id.slice(0, 12)}</span> · <span>{job.jobType}</span> ·{" "}
+                      <Badge variant={job.status === "completed" ? "default" : job.status === "failed" ? "destructive" : "secondary"}>{job.status}</Badge>
+                      {job.errorDetail && <p className="text-amber-600 dark:text-amber-400 truncate max-w-xl">{job.errorDetail}</p>}
+                    </div>
+                    {(job.status === "queued" || job.status === "running" || job.status === "retry_pending") && (
+                      <Button size="sm" variant="outline" className="h-7 text-[11px]" onClick={() => cancelJob(job.id)} disabled={loading}>
+                        Cancel
+                      </Button>
+                    )}
+                  </div>
+                ))}
+                {(controlData?.recentJobs ?? []).length === 0 && (
+                  <p className="text-muted-foreground">No production jobs match the current filter.</p>
+                )}
+              </div>
+            </div>
           </TabsContent>
 
           {/* 2. REAL-TIME TREND RESEARCH */}
@@ -343,8 +454,33 @@ export default function GrowthControlTabs({
             </div>
           </TabsContent>
 
-          {/* 3. TOPIC-TO-CONTENT FACTORY */}
+          {/* 3. TOPIC-TO-CONTENT FACTORY & AI STRATEGY */}
           <TabsContent value="factory" className="space-y-4">
+            <div className="rounded-lg border p-3 space-y-2 text-xs">
+              <p className="font-semibold">AI Strategy Engine (Anchored to Persisted Research)</p>
+              <div className="flex flex-wrap gap-2">
+                <Input
+                  className="max-w-md"
+                  placeholder="Campaign topic (defaults to active project)"
+                  value={strategyTopic}
+                  onChange={(e) => setStrategyTopic(e.target.value)}
+                />
+                <Button size="sm" variant="outline" onClick={generateStrategy} disabled={loading}>
+                  <Sparkles className="h-3.5 w-3.5 mr-1.5" /> Generate AI Strategy & Personas
+                </Button>
+              </div>
+              {strategyResult && (
+                <div className="rounded bg-muted/40 p-2.5 space-y-1">
+                  <p className="font-semibold">
+                    Strategy Project {strategyResult.projectId} · Job {strategyResult.jobId} · Research refs: {strategyResult.researchReferences?.length ?? 0}
+                  </p>
+                  <p><strong>Pillars:</strong> {(strategyResult.contentPillars ?? []).join(" · ")}</p>
+                  <p><strong>Keyword Clusters:</strong> {(strategyResult.keywordClusters ?? []).join(", ")}</p>
+                  <p><strong>Schedule:</strong> {(strategyResult.publishingSchedule ?? []).join(" | ")}</p>
+                </div>
+              )}
+            </div>
+
             <div className="flex flex-wrap items-center justify-between gap-2">
               <p className="text-xs text-muted-foreground">
                 Active project: <span className="font-semibold text-foreground">{selectedProjectTitle || selectedProjectId || "Select a project above"}</span>

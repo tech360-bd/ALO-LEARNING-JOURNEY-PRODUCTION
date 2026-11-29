@@ -608,6 +608,67 @@ export async function dispatchNextProductionJob(): Promise<{
   }
 }
 
+export async function cancelProductionJob(jobId: string, reason = "Cancelled by operator") {
+  const existing = await db.productionJob.findUnique({ where: { id: jobId } });
+  if (!existing) throw new Error("ProductionJob not found");
+  if (existing.status === "completed" || existing.status === "cancelled") {
+    return existing;
+  }
+
+  const history = (() => {
+    try {
+      const h = JSON.parse(existing.auditHistoryJson || "[]");
+      return Array.isArray(h) ? h : [];
+    } catch {
+      return [];
+    }
+  })();
+
+  return db.productionJob.update({
+    where: { id: jobId },
+    data: {
+      status: "cancelled",
+      lockToken: null,
+      lockedUntil: null,
+      errorDetail: reason,
+      auditHistoryJson: JSON.stringify([
+        ...history,
+        { ts: new Date().toISOString(), event: "cancelled", detail: reason },
+      ]),
+      finishedAt: new Date(),
+    },
+  });
+}
+
+export async function listProductionJobs(filters?: {
+  search?: string;
+  status?: string;
+  days?: number;
+  limit?: number;
+}) {
+  const since =
+    filters?.days && filters.days > 0
+      ? new Date(Date.now() - filters.days * 86_400_000)
+      : undefined;
+
+  const jobs = await db.productionJob.findMany({
+    where: {
+      ...(filters?.status && filters.status !== "all" ? { status: filters.status } : {}),
+      ...(since ? { createdAt: { gte: since } } : {}),
+    },
+    orderBy: { createdAt: "desc" },
+    take: Math.min(100, Math.max(1, filters?.limit ?? 30)),
+  });
+
+  const q = filters?.search?.trim().toLowerCase();
+  if (!q) return jobs;
+  return jobs.filter((job) =>
+    `${job.id} ${job.jobType} ${job.status} ${job.errorDetail ?? ""} ${job.payloadJson ?? ""}`
+      .toLowerCase()
+      .includes(q)
+  );
+}
+
 export async function generateGrowthControlSummary() {
   const now = new Date().toISOString();
   const [

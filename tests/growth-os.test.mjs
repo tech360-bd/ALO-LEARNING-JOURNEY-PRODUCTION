@@ -18,7 +18,10 @@ import { EXTENDED_SOCIAL_MATRIX } from "../src/lib/social/capability-matrix.ts";
 import { auditPublicUrlTechnicalSeo } from "../src/lib/production/seo-intelligence.ts";
 import { scrubPii } from "../src/lib/pii-filter.ts";
 import { runTrendToVideoMilestone } from "../src/lib/production/growth-workflows.ts";
-import { generateGrowthControlSummary } from "../src/lib/production/jobs-and-growth.ts";
+import { cancelProductionJob, generateGrowthControlSummary, listProductionJobs } from "../src/lib/production/jobs-and-growth.ts";
+import { generateGrowthStrategy } from "../src/lib/production/strategy-engine.ts";
+import { refreshOAuthConnectionToken, revokeOAuthConnection } from "../src/lib/oauth-lifecycle.ts";
+import { db } from "../src/lib/db.ts";
 
 test("Trend Research Engine exposes transparent 9-factor scoring and 16 ALO categories", () => {
   assert.equal(DEFAULT_TREND_CATEGORIES.length, 16);
@@ -200,4 +203,83 @@ test("First working end-to-end milestone executes topic -> brief -> BN script ->
     await fsp.rm(tmpDb, { force: true }).catch(() => {});
     if (createdProjectDir) await fsp.rm(createdProjectDir, { recursive: true, force: true }).catch(() => {});
   }
+});
+
+test("Public login page and OTP config endpoint never leak env var names or password hash parsing details", () => {
+  const loginSrc = fs.readFileSync(path.join(process.cwd(), "src/app/login/page.tsx"), "utf8");
+  const otpConfigSrc = fs.readFileSync(path.join(process.cwd(), "src/app/api/auth/otp/config/route.ts"), "utf8");
+  const proxySrc = fs.readFileSync(path.join(process.cwd(), "src/proxy.ts"), "utf8");
+
+  for (const forbidden of ["ADMIN_PASSWORD_HASH", "NEXTAUTH_SECRET", "hash-admin-password", "dotenv rewrote"]) {
+    assert.ok(!loginSrc.includes(forbidden), `/login page must not expose "${forbidden}"`);
+  }
+  assert.ok(!otpConfigSrc.includes("passwordHash:"), "/api/auth/otp/config must not expose passwordHash state");
+  assert.ok(!proxySrc.includes('pathname === "/api/health/diagnose" && !isAdminAuthenticationConfigured()'), "/api/health/diagnose must not bypass proxy");
+});
+
+test("Health route exposes explicit liveness probe alongside strict readiness and login rate limiting exists", () => {
+  const healthSrc = fs.readFileSync(path.join(process.cwd(), "src/app/api/health/route.ts"), "utf8");
+  const authSrc = fs.readFileSync(path.join(process.cwd(), "src/lib/auth.ts"), "utf8");
+  assert.match(healthSrc, /probe"\) === "live"/);
+  assert.match(authSrc, /rateLimiter\(/);
+});
+
+test("AI Strategy Engine links research sources and ProductionJob supports filtering and cancellation", async () => {
+  const tmpDb = path.join(os.tmpdir(), `alo-strategy-db-${Date.now()}.json`);
+  const prevDbEnv = process.env.ALO_LOCAL_DB_FILE;
+  process.env.ALO_LOCAL_DB_FILE = tmpDb;
+
+  try {
+    const strategy = await generateGrowthStrategy({
+      topic: "Canada Study Permit PAL Update 2026",
+      category: "Canada education",
+      language: "en",
+    });
+
+    assert.ok(strategy.projectId);
+    assert.ok(strategy.jobId);
+    assert.ok(strategy.researchReferences.length >= 1);
+    assert.ok(strategy.marketingObjectives.length >= 1);
+    assert.ok(strategy.keywordClusters.length >= 1);
+
+    const queued = await db.productionJob.create({
+      data: {
+        projectId: strategy.projectId,
+        jobType: "publish",
+        idempotencyKey: `cancel-test-${Date.now()}`,
+        status: "queued",
+      },
+    });
+    const cancelled = await cancelProductionJob(queued.id, "Operator test cancellation");
+    assert.equal(cancelled.status, "cancelled");
+
+    const filtered = await listProductionJobs({ status: "cancelled", search: "publish" });
+    assert.ok(filtered.some((j) => j.id === queued.id));
+  } finally {
+    if (prevDbEnv === undefined) delete process.env.ALO_LOCAL_DB_FILE;
+    else process.env.ALO_LOCAL_DB_FILE = prevDbEnv;
+    await fsp.rm(tmpDb, { force: true }).catch(() => {});
+  }
+});
+
+test("Google OAuth authorize URL requests offline refresh tokens and refresh/revoke lifecycle endpoints are wired", () => {
+  const authorizeSrc = fs.readFileSync(
+    path.join(process.cwd(), "src/app/api/v1/integrations/[provider]/authorize/route.ts"),
+    "utf8"
+  );
+  const refreshSrc = fs.readFileSync(
+    path.join(process.cwd(), "src/app/api/v1/integrations/[provider]/connections/[connectionId]/refresh/route.ts"),
+    "utf8"
+  );
+  const revokeSrc = fs.readFileSync(
+    path.join(process.cwd(), "src/app/api/v1/integrations/[provider]/connections/[connectionId]/revoke/route.ts"),
+    "utf8"
+  );
+
+  assert.match(authorizeSrc, /access_type.*offline/);
+  assert.match(authorizeSrc, /prompt.*consent/);
+  assert.match(refreshSrc, /getSessionContext/);
+  assert.match(revokeSrc, /getSessionContext/);
+  assert.equal(typeof refreshOAuthConnectionToken, "function");
+  assert.equal(typeof revokeOAuthConnection, "function");
 });
