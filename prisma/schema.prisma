@@ -3960,6 +3960,7 @@ model SuperAdminRunEvent {
   createdAt DateTime @default(now())
 
   @@unique([runId, seq])
+}
 
 // ============================================================================
 // ALO EDUCATION — Additive registry models (master prompt Sections 4–12, 17)
@@ -4104,3 +4105,231 @@ model WorkforceDailyMetric {
 
   @@unique([companyId, day])
   @@index([companyId, day])
+}
+
+// ==================== MARKETPLACE & BUSINESS MARKETPLACE ====================
+//
+// A free-first marketing & business platform directory of 200+ real,
+// verified providers (SEO, lead-gen, video, social, content, email, CRM,
+// ads, e-commerce, automation, support, business tools) with an honest
+// integration lifecycle, project-level access control, and three unified
+// workspaces (SEO, lead-generation, video).
+//
+// Design rules:
+//  - The GLOBAL CATALOG (MarketplaceProvider) is super-admin-managed and
+//    shared across all projects (MarketingOS, FriendConnect, AgentOS,
+//    ALOAPI, Education). One canonical record per real provider.
+//  - PROJECT-LEVEL ACCESS (MarketplaceProjectAccess) controls which
+//    providers each project (companyId + projectId) may use, so each ALO
+//    Labs product exposes only relevant modules. Credentials, connections
+//    and workspaces are isolated per project.
+//  - The 9-stage integration lifecycle (MarketplaceConnection.currentState)
+//    is honest: a provider in DISCOVERED state has NO working connection.
+//    A connection only reaches AUTHENTICATED / SYNC_TESTED /
+//    PRODUCTION_ENABLED when a real OAuth or API-key handshake succeeded.
+//  - Secrets NEVER live in MarketplaceConnection; when a real integration
+//    exists, it links to the existing encrypted Integration row (FK
+//    integrationId -> Integration.id, which stores secrets in
+//    IntegrationSecret via vault.ts AES-256-GCM).
+//
+// FK strategy: companyId/projectId are plain String (not Prisma relations)
+// to avoid disturbing the security-tested MosCompany relation graph. ON
+// DELETE CASCADE is enforced by the migration SQL, mirroring the
+// IntegrationManifest.projectId "not yet modeled" precedent.
+
+// Canonical category enum values (12 categories A-L from the spec).
+// Stored as a plain String on the row (a provider can belong to multiple
+// categories), and validated server-side against MARKETPLACE_CATEGORIES.
+
+// Free-first classification (the 8 buckets from the spec). Stored on
+// MarketplaceProvider.freeStatus. "free_trial" is NEVER labelled as a
+// free plan — the ranking penalises it.
+
+model MarketplaceProvider {
+  id              String   @id @default(cuid())
+  // Stable lowercase slug, unique globally: "google-search-console",
+  // "ahrefs", "semrush", "hubspot-crm", "ffmpeg" ...
+  slug            String   @unique
+  // Official product name as the vendor writes it
+  name            String
+  // Short one-line description (factual; no marketing claims invented)
+  summary         String?  @db.Text
+  // Official website (real, verified — never invented)
+  website         String   @db.Text
+  // Official documentation root (when verified; null when unknown)
+  docsUrl         String?  @db.Text
+  // Official API documentation (when verified; null when no public API)
+  apiUrl          String?  @db.Text
+  // Canonical primary category (one of MARKETPLACE_CATEGORIES)
+  category        String
+  // All categories this provider belongs to (JSON array; may be >1)
+  categories      String   @default(dbgenerated("(_utf8mb4\\'[]\\')")) @db.Text
+  // Subcategories / capabilities (JSON array of strings)
+  subcategories   String   @default(dbgenerated("(_utf8mb4\\'[]\\')")) @db.Text
+  // B2B / B2C support (verified facts, not assumptions)
+  b2b             Boolean  @default(false)
+  b2c             Boolean  @default(false)
+  // Free-first classification — one of MARKETPLACE_FREE_STATUS
+  freeStatus      String   @default("unverified")
+  // Human-readable description of the actual usable free features (not
+  // marketing copy). Null when unverified.
+  freeFeatures    String?  @db.Text
+  // Whether a free API quota exists (verified). False = no, null = unknown.
+  freeApi         Boolean?
+  // Integration method support (verified)
+  oauthSupported  Boolean  @default(false)
+  webhookSupported Boolean @default(false)
+  apiKeySupported Boolean  @default(false)
+  sdkSupported    Boolean  @default(false)
+  // Integration method hint for the lifecycle engine
+  integrationMethod String @default("manual") // oauth | api_key | webhook | sdk | manual | import_export | csv | local
+  // Pricing source URL (where the free/paid claim was verified)
+  pricingSource   String?  @db.Text
+  // ISO date of last pricing/free-status verification
+  lastVerifiedAt  DateTime?
+  // Honest verification posture
+  verificationStatus String @default("unverified") // verified | partially_verified | unverified
+  // Vendor type for the local-execution path (e.g. FFmpeg, OBS, Shotcut)
+  isLocalTool     Boolean  @default(false)
+  // Display + ranking
+  priority        Int      @default(100)
+  isEnabled       Boolean  @default(true)
+  // Super-admin audit
+  createdBy       String?
+  updatedBy       String?
+  createdAt       DateTime @default(now())
+  updatedAt       DateTime @updatedAt
+
+  projectAccess   MarketplaceProjectAccess[]
+  connections     MarketplaceConnection[]
+  auditLogs       MarketplaceAuditLog[]
+
+  @@index([category, isEnabled, priority])
+  @@index([freeStatus])
+  @@index([slug])
+}
+
+// Sub-company project grouping. The spec requires universal project reuse
+// (MarketingOS / FriendConnect / AgentOS / ALOAPI / Education) with per-
+// project module exposure and isolation. companyId = MosCompany.id (the
+// tenant); projectId is the sub-tenant. A "project" here = one ALO Labs
+// product deployment inside a company.
+model MarketplaceProject {
+  id              String   @id @default(cuid())
+  // FK MosCompany.id (the tenant). Plain String; cascade via migration SQL.
+  companyId       String
+  // Which ALO Labs product this project is: marketingos | friendconnect |
+  // agentos | aloapi | education | custom
+  product         String   @default("marketingos")
+  name            String
+  // Which marketplace modules are exposed in THIS project (JSON array of
+  // category codes from MARKETPLACE_CATEGORIES)
+  enabledModules  String   @default(dbgenerated("(_utf8mb4\\'[]\\')")) @db.Text
+  // Project-level policy overrides (JSON: rate limits, allowed auth methods)
+  policies        String   @default(dbgenerated("(_utf8mb4\\'{}\\')")) @db.Text
+  isActive        Boolean  @default(true)
+  createdAt       DateTime @default(now())
+  updatedAt       DateTime @updatedAt
+
+  access          MarketplaceProjectAccess[]
+  connections     MarketplaceConnection[]
+  auditLogs       MarketplaceAuditLog[]
+
+  @@unique([companyId, product, name])
+  @@index([companyId])
+}
+
+// Per-project provider enablement. A provider appears in a project's
+// marketplace only when a row exists here (or when globalDefault=true on
+// the provider, which seeds access for every project).
+model MarketplaceProjectAccess {
+  id              String   @id @default(cuid())
+  companyId       String
+  projectId       String
+  project         MarketplaceProject @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  providerId      String
+  provider        MarketplaceProvider @relation(fields: [providerId], references: [id], onDelete: Cascade)
+  // Per-project priority override (null = use provider default)
+  priority        Int?
+  // Per-project notes
+  notes           String?  @db.Text
+  enabled         Boolean  @default(true)
+  // Who approved this provider for the project
+  approvedBy      String?
+  createdAt       DateTime @default(now())
+  updatedAt       DateTime @updatedAt
+
+  @@unique([projectId, providerId])
+  @@index([companyId, projectId])
+  @@index([providerId])
+}
+
+// The 9-stage integration lifecycle per (project, provider). This is the
+// HONEST state: most providers start DISCOVERED and only advance when a
+// real connection test succeeds. When a real OAuth/API-key connection
+// exists, integrationId links to the encrypted Integration row.
+model MarketplaceConnection {
+  id              String   @id @default(cuid())
+  companyId       String
+  projectId       String
+  project         MarketplaceProject @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  providerId      String
+  provider        MarketplaceProvider @relation(fields: [providerId], references: [id], onDelete: Cascade)
+  // The 9 lifecycle stages from the spec
+  currentState    String   @default("discovered")
+  // discovered | verified | configured | credentials_connected |
+  // authenticated | capabilities_tested | sync_tested |
+  // production_enabled | monitoring
+  // When a real Integration exists (OAuth/api-key connected), link it.
+  // Plain String FK (no Prisma relation) — cascade handled in app layer.
+  integrationId   String?
+  // Integration method actually used for THIS connection
+  authMethod      String   @default("manual")
+  // Last connection test result
+  lastTestedAt    DateTime?
+  lastTestOutcome String?  // success | failure | pending
+  lastTestError   String?  @db.Text
+  // Error log (JSON array of {ts, stage, message}; capped in app code)
+  errorLog        String   @default(dbgenerated("(_utf8mb4\\'[]\\')")) @db.Text
+  // Retry config (JSON: {max, backoffMs, attempts}); default applied in app
+  retryConfig     String   @default("{}") @db.Text
+  // Health monitoring
+  lastHealthCheck DateTime?
+  healthStatus    String   @default("unknown") // healthy | degraded | down | unknown
+  // Audit
+  createdBy       String?
+  updatedBy       String?
+  createdAt       DateTime @default(now())
+  updatedAt       DateTime @updatedAt
+
+  auditLogs       MarketplaceAuditLog[]
+
+  @@unique([projectId, providerId])
+  @@index([companyId, projectId])
+  @@index([currentState])
+}
+
+// Marketplace-specific audit log (separate from MosAuditLog so marketplace
+// actions are self-contained and exportable). Tenant-scoped.
+model MarketplaceAuditLog {
+  id              String   @id @default(cuid())
+  companyId       String?
+  projectId       String?
+  project         MarketplaceProject? @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  providerId      String?
+  provider        MarketplaceProvider? @relation(fields: [providerId], references: [id], onDelete: SetNull)
+  connectionId    String?
+  connection      MarketplaceConnection? @relation(fields: [connectionId], references: [id], onDelete: SetNull)
+  // Action: provider_add | provider_edit | provider_verify | access_grant |
+  // access_revoke | connection_advance | connection_test | connection_revoke
+  // | credential_rotate | import_catalog | export_catalog
+  action          String
+  outcome         String   @default("success") // success | failure
+  message         String?  @db.Text
+  actorUserId     String?
+  actorRole       String?
+  createdAt       DateTime @default(now())
+
+  @@index([companyId, projectId, createdAt])
+  @@index([providerId])
+}
