@@ -6,6 +6,7 @@ import {
   VIDEO_ASPECT_PRESETS,
   checkPaidVideoProviderPolicy,
   renderLocalEducationalVideo,
+  repurposeVideoMultiPlatform,
   type DurationPresetKey,
   type VideoAspectKey,
 } from "@/lib/production/video-factory";
@@ -37,12 +38,31 @@ export async function POST(req: Request) {
     }
   }
 
+  const subtitleMode =
+    body.subtitleMode === "bilingual" ? "bilingual" : body.subtitleMode === "en" ? "en" : "bn";
+
   try {
+    if (body.action === "repurpose_multi_platform") {
+      const renders = await repurposeVideoMultiPlatform({
+        projectId: body.projectId.trim(),
+        title: typeof body.title === "string" && body.title.trim() ? body.title.trim() : "ALO Educational Lesson",
+        scriptText: body.scriptText,
+        language: body.language === "en" ? "en" : "bn",
+        subtitleMode,
+        bilingualCompanionScript:
+          typeof body.bilingualCompanionScript === "string" ? body.bilingualCompanionScript : undefined,
+      });
+      return NextResponse.json({ renders }, { status: 201 });
+    }
+
     const result = await renderLocalEducationalVideo({
       projectId: body.projectId.trim(),
       title: typeof body.title === "string" && body.title.trim() ? body.title.trim() : "ALO Educational Short",
       scriptText: body.scriptText,
       language: body.language === "en" ? "en" : "bn",
+      subtitleMode,
+      bilingualCompanionScript:
+        typeof body.bilingualCompanionScript === "string" ? body.bilingualCompanionScript : undefined,
       aspect: typeof body.aspect === "string" ? (body.aspect as VideoAspectKey) : "9:16",
       durationPreset: typeof body.durationPreset === "string" ? (body.durationPreset as DurationPresetKey) : "short_15_30",
       targetDurationSec: typeof body.targetDurationSec === "number" ? body.targetDurationSec : undefined,

@@ -2,8 +2,8 @@ import { AGENTS, type AIAgent } from "@/lib/agents";
 
 /**
  * Resolve prompts from the canonical 40-agent roster.
- * Keeps Production OS execution tied to the existing agent definitions
- * instead of maintaining duplicate role prompts.
+ * This keeps Production OS execution tied to the existing agent definitions
+ * instead of maintaining a second set of role prompts.
  */
 export function getCoreAgent(agentId: string): AIAgent {
   const agent = AGENTS.find((candidate) => candidate.id === agentId);

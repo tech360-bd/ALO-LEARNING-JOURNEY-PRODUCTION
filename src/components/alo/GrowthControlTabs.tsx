@@ -50,6 +50,11 @@ export default function GrowthControlTabs({
   const [jobDays, setJobDays] = useState("30");
   const [strategyTopic, setStrategyTopic] = useState("");
   const [strategyResult, setStrategyResult] = useState<any>(null);
+  const [audienceIntel, setAudienceIntel] = useState<any>(null);
+  const [hookOpt, setHookOpt] = useState<any>(null);
+  const [communityPack, setCommunityPack] = useState<any>(null);
+  const [subtitleMode, setSubtitleMode] = useState<"bn" | "en" | "bilingual">("bilingual");
+  const [platformSeo, setPlatformSeo] = useState<any>(null);
 
   const loadAll = useCallback(async () => {
     const qs = new URLSearchParams();
@@ -155,6 +160,103 @@ export default function GrowthControlTabs({
     });
   }
 
+  async function runAudienceIntelligence() {
+    await runBusy(async () => {
+      const res = await fetch("/api/production/trends", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ action: "audience_intelligence" }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || "Audience intelligence failed");
+      setAudienceIntel(data);
+      setBanner(`Collected ${data.insights?.length ?? 0} non-PII parent & early-learning audience insights.`);
+    });
+  }
+
+  async function runHookOptimization() {
+    if (!selectedProjectId) return;
+    await runBusy(async () => {
+      const res = await fetch("/api/production/content-factory", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ action: "optimize_hooks", projectId: selectedProjectId, language: videoLang }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || "Hook optimization failed");
+      setHookOpt(data.optimization);
+      setBanner(`Generated ${data.optimization?.openingHooks?.length ?? 0} safe hooks + storyboard (${data.optimization?.storyboardId}).`);
+    });
+  }
+
+  async function runCommunityPack() {
+    await runBusy(async () => {
+      const res = await fetch("/api/production/content-factory", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          action: "parent_community",
+          topic: selectedProjectTitle || strategyTopic.trim() || "Home Early Learning",
+          projectId: selectedProjectId || undefined,
+          language: videoLang,
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || "Community pack failed");
+      setCommunityPack(data.communityPack);
+      setBanner("Generated ethical parent discussion & weekly learning challenge pack.");
+    });
+  }
+
+  async function runMultiPlatformRepurpose() {
+    if (!selectedProjectId) return;
+    await runBusy(async () => {
+      const res = await fetch("/api/production/video-factory", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          action: "repurpose_multi_platform",
+          projectId: selectedProjectId,
+          title: selectedProjectTitle || "ALO Learning Journey Lesson",
+          scriptText: videoScript.trim() || `${selectedProjectTitle || "ALO Learning Journey"} — Parent Guide`,
+          language: videoLang,
+          subtitleMode,
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || "Multi-platform repurpose failed");
+      setRenderResult(data.renders?.vertical9x16);
+      await loadAll();
+      setBanner(`Repurposed 9:16 + 16:9 MP4s with ${subtitleMode} subtitles & SHA-256 checksums.`);
+    });
+  }
+
+  async function runPlatformSeoScores() {
+    await runBusy(async () => {
+      const res = await fetch("/api/production/growth-control", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          action: "platform_seo_scores",
+          title: selectedProjectTitle || "Early Learning Home Routine for Parents",
+          description: videoScript.trim() || "Practical parent-guided Bengali and English early learning activity for families at home.",
+          primaryKeyword: "Early Learning",
+          secondaryKeywords: ["Parenting", "Bengali", "Home Activity"],
+          hasChaptersOrClips: true,
+          hasCaptions: true,
+          hasTranscript: true,
+          hasThumbnail: true,
+          hasEducationalSummary: true,
+          claimsVerified: true,
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || "Platform SEO score failed");
+      setPlatformSeo(data.platformSeo);
+      setBanner("Evaluated separate YouTube, TikTok, and Facebook SEO readiness scores.");
+    });
+  }
+
   async function addCategory() {
     if (!newCat.trim() || !trendData?.categories) return;
     await runBusy(async () => {
@@ -215,6 +317,7 @@ export default function GrowthControlTabs({
           title: selectedProjectTitle || "ALO Educational Short",
           scriptText: videoScript.trim() || `${selectedProjectTitle || "ALO Learning Journey"} — Verified Guidance`,
           language: videoLang,
+          subtitleMode,
           aspect: videoAspect,
           durationPreset: "short_15_30",
         }),
@@ -381,6 +484,38 @@ export default function GrowthControlTabs({
                 )}
               </div>
             </div>
+
+            <div className="grid gap-3 md:grid-cols-2">
+              <div className="rounded-lg border p-3 space-y-2 text-xs">
+                <p className="font-semibold">Publishing Calendar ({controlData?.calendar?.timeZone || "Asia/Dhaka"})</p>
+                <p className="text-muted-foreground">{controlData?.calendar?.suggestedScheduleNote}</p>
+                <div className="space-y-1 max-h-40 overflow-y-auto">
+                  {(controlData?.calendar?.entries ?? []).slice(0, 8).map((entry: any) => (
+                    <div key={entry.id} className="flex items-center justify-between gap-2 rounded border px-2 py-1">
+                      <span className="truncate">{entry.localDate} · {entry.platform.toUpperCase()} · {entry.projectTitle}</span>
+                      <Badge variant="outline">{entry.status}</Badge>
+                    </div>
+                  ))}
+                  {(controlData?.calendar?.entries ?? []).length === 0 && (
+                    <p className="text-muted-foreground">No scheduled items in the upcoming 14-day window.</p>
+                  )}
+                </div>
+              </div>
+
+              <div className="rounded-lg border p-3 space-y-2 text-xs">
+                <p className="font-semibold">Audience Retention Intelligence ({controlData?.retentionIntelligence?.dataAvailability || "NOT_AVAILABLE"})</p>
+                <p className="text-muted-foreground">{controlData?.retentionIntelligence?.openingDropOffDiagnostic}</p>
+                <div className="grid grid-cols-3 gap-2">
+                  {(controlData?.retentionIntelligence?.platformSummary ?? []).map((ps: any) => (
+                    <div key={ps.platform} className="rounded border p-2">
+                      <p className="font-semibold uppercase">{ps.platform}</p>
+                      <p className="text-[11px] text-muted-foreground">Views: {String(ps.views)}</p>
+                      <p className="text-[11px] text-muted-foreground">Retention: {String(ps.retentionPct)}{typeof ps.retentionPct === "number" ? "%" : ""}</p>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            </div>
           </TabsContent>
 
           {/* 2. REAL-TIME TREND RESEARCH */}
@@ -395,7 +530,29 @@ export default function GrowthControlTabs({
               <Button onClick={discoverTrends} disabled={loading}>
                 <Flame className="h-3.5 w-3.5 mr-1.5" /> Run Live Trend Research
               </Button>
+              <Button variant="outline" onClick={runAudienceIntelligence} disabled={loading}>
+                Discover Parent &amp; Early-Learning Audience
+              </Button>
             </div>
+
+            {audienceIntel?.insights && (
+              <div className="rounded-lg border border-sky-500/30 p-3 text-xs space-y-2">
+                <p className="font-semibold">Audience Intelligence ({audienceIntel.privacyNote})</p>
+                <div className="grid gap-2 md:grid-cols-2 max-h-56 overflow-y-auto">
+                  {audienceIntel.insights.slice(0, 6).map((ins: any, idx: number) => (
+                    <div key={idx} className="rounded border p-2 space-y-1">
+                      <div className="flex items-center justify-between gap-1">
+                        <span className="font-semibold truncate">{ins.topic}</span>
+                        <Badge variant="outline">{ins.confidence}</Badge>
+                      </div>
+                      <p className="text-muted-foreground">{ins.audienceSegment} · Relevance {ins.audienceRelevance}/100</p>
+                      <p className="text-muted-foreground line-clamp-2">{ins.evidence}</p>
+                      <p className="text-[11px] truncate">Source: {ins.sourceName} ({ins.sourceUrl})</p>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
 
             {discoverResult?.sources && (
               <div className="grid gap-2 md:grid-cols-2 lg:grid-cols-3">
@@ -485,10 +642,32 @@ export default function GrowthControlTabs({
               <p className="text-xs text-muted-foreground">
                 Active project: <span className="font-semibold text-foreground">{selectedProjectTitle || selectedProjectId || "Select a project above"}</span>
               </p>
-              <Button onClick={generate15Formats} disabled={loading || !selectedProjectId}>
-                <Sparkles className="h-3.5 w-3.5 mr-1.5" /> Generate 15 Formats + Reels Variations
-              </Button>
+              <div className="flex flex-wrap gap-2">
+                <Button onClick={generate15Formats} disabled={loading || !selectedProjectId}>
+                  <Sparkles className="h-3.5 w-3.5 mr-1.5" /> Generate 15 Formats + Reels Variations
+                </Button>
+                <Button variant="outline" onClick={runHookOptimization} disabled={loading || !selectedProjectId}>
+                  Optimize Hooks &amp; Retention
+                </Button>
+                <Button variant="outline" onClick={runCommunityPack} disabled={loading}>
+                  Parent Community Pack
+                </Button>
+              </div>
             </div>
+            {hookOpt && (
+              <div className="rounded-lg border border-indigo-500/30 p-3 text-xs space-y-2">
+                <p className="font-semibold">Hook &amp; Retention Pack (Storyboard {hookOpt.storyboardId})</p>
+                <p><strong>Opening Hooks:</strong> {(hookOpt.openingHooks ?? []).join(" | ")}</p>
+                <p><strong>Parent CTA:</strong> {hookOpt.parentCta}</p>
+              </div>
+            )}
+            {communityPack && (
+              <div className="rounded-lg border border-emerald-500/30 p-3 text-xs space-y-1">
+                <p className="font-semibold">Ethical Parent Community Pack — {communityPack.weeklyLearningChallenge?.title}</p>
+                <p>{communityPack.familyActivitySuggestion}</p>
+                <p className="text-muted-foreground">{communityPack.newsletterSubscriptionCta}</p>
+              </div>
+            )}
             {bundle && (
               <div className="space-y-3">
                 <p className="text-xs text-muted-foreground">
@@ -518,7 +697,7 @@ export default function GrowthControlTabs({
 
           {/* 4. LOCAL VIDEO STUDIO */}
           <TabsContent value="videostudio" className="space-y-4">
-            <div className="grid gap-3 md:grid-cols-4">
+            <div className="grid gap-3 md:grid-cols-5">
               <select
                 aria-label="Aspect ratio"
                 className="h-9 rounded-md border bg-background px-2 text-xs"
@@ -539,8 +718,21 @@ export default function GrowthControlTabs({
                 <option value="bn">Bengali (bn)</option>
                 <option value="en">English (en)</option>
               </select>
-              <Button className="md:col-span-2" onClick={renderLocalVideo} disabled={loading || !selectedProjectId}>
-                <Play className="h-3.5 w-3.5 mr-1.5" /> Render Local FFmpeg Video + SRT/VTT + Thumbnail
+              <select
+                aria-label="Subtitle mode"
+                className="h-9 rounded-md border bg-background px-2 text-xs"
+                value={subtitleMode}
+                onChange={(e) => setSubtitleMode(e.target.value as any)}
+              >
+                <option value="bilingual">Bilingual Subtitles (BN + EN)</option>
+                <option value="bn">Bengali Subtitles</option>
+                <option value="en">English Subtitles</option>
+              </select>
+              <Button onClick={renderLocalVideo} disabled={loading || !selectedProjectId}>
+                <Play className="h-3.5 w-3.5 mr-1.5" /> Render Local FFmpeg
+              </Button>
+              <Button variant="outline" onClick={runMultiPlatformRepurpose} disabled={loading || !selectedProjectId}>
+                Repurpose 9:16 + 16:9
               </Button>
             </div>
             <Textarea
@@ -556,8 +748,9 @@ export default function GrowthControlTabs({
                     <CheckCircle2 className="h-4 w-4 text-emerald-500" />
                     <span className="font-semibold">Quality Check Passed ({renderResult.quality.width}x{renderResult.quality.height}, {renderResult.quality.durationSec}s)</span>
                   </div>
-                  <p className="text-muted-foreground">Type: {renderResult.quality.assetHonestyLabel} · Voice: {renderResult.voiceEngine}</p>
+                  <p className="text-muted-foreground">Type: {renderResult.quality.assetHonestyLabel} · Voice: {renderResult.voiceEngine} · Subtitles: {renderResult.subtitleMode}</p>
                   <p className="text-muted-foreground">Files: {renderResult.videoRelPath} · {renderResult.srtRelPath} · {renderResult.vttRelPath}</p>
+                  {renderResult.outputChecksum && <p className="text-[10px] font-mono text-muted-foreground truncate">SHA-256: {renderResult.outputChecksum}</p>}
                   <video
                     controls
                     className="w-full max-h-72 rounded border bg-black"
@@ -581,7 +774,21 @@ export default function GrowthControlTabs({
             <div className="flex flex-wrap gap-2">
               <Input className="max-w-md" value={seoAuditUrl} onChange={(e) => setSeoAuditUrl(e.target.value)} placeholder="https://learn.alolabs.net" />
               <Button onClick={runTechnicalSeoAudit} disabled={loading}>Run Technical SEO Crawl</Button>
+              <Button variant="outline" onClick={runPlatformSeoScores} disabled={loading}>Evaluate YouTube / TikTok / Facebook SEO</Button>
             </div>
+            {platformSeo && (
+              <div className="grid gap-2 md:grid-cols-3 text-xs">
+                {(["youtube", "tiktok", "facebook"] as const).map((plat) => (
+                  <div key={plat} className="rounded-lg border p-3 space-y-1">
+                    <div className="flex items-center justify-between">
+                      <span className="font-semibold uppercase">{plat} SEO</span>
+                      <Badge>{platformSeo[plat]?.score ?? 0}/100 ({platformSeo[plat]?.metricType})</Badge>
+                    </div>
+                    <p className="text-muted-foreground">{platformSeo[plat]?.retentionGuidance || platformSeo[plat]?.seriesStrategy}</p>
+                  </div>
+                ))}
+              </div>
+            )}
             {seoAuditResult && (
               <div className="rounded-lg border p-3 text-xs space-y-2">
                 <p className="font-semibold">

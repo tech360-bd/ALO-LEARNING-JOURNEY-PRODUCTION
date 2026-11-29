@@ -14,3 +14,4 @@ User-agent: *
 Allow: /
 
 Sitemap: https://learn.alolabs.net/sitemap.xml
+Sitemap: https://learn.alolabs.net/video-sitemap.xml

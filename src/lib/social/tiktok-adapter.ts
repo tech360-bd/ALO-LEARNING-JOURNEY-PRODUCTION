@@ -169,3 +169,83 @@ export async function publishTikTokVideo(params: {
     };
   }
 }
+
+export async function initTikTokInboxDraftUpload(params: {
+  accessToken: string;
+  filePath: string;
+}): Promise<{ ok: boolean; publishId?: string; httpStatus: number; error?: string }> {
+  try {
+    const fileBuf = await fs.readFile(params.filePath);
+    const initRes = await fetch("https://open.tiktokapis.com/v2/post/publish/inbox/video/init/", {
+      method: "POST",
+      redirect: "error",
+      signal: AbortSignal.timeout(20_000),
+      headers: {
+        Authorization: `Bearer ${params.accessToken}`,
+        "Content-Type": "application/json; charset=UTF-8",
+      },
+      body: JSON.stringify({
+        source_info: {
+          source: "FILE_UPLOAD",
+          video_size: fileBuf.byteLength,
+          chunk_size: fileBuf.byteLength,
+          total_chunk_count: 1,
+        },
+      }),
+    });
+    if (!initRes.ok) {
+      return { ok: false, httpStatus: initRes.status, error: `TikTok inbox draft init HTTP ${initRes.status}` };
+    }
+    const initData = (await initRes.json()) as { data?: { publish_id?: string; upload_url?: string } };
+    if (!initData.data?.publish_id || !initData.data?.upload_url) {
+      return { ok: false, httpStatus: initRes.status, error: "TikTok inbox init returned no upload_url" };
+    }
+    const putRes = await fetch(initData.data.upload_url, {
+      method: "PUT",
+      redirect: "error",
+      signal: AbortSignal.timeout(120_000),
+      headers: {
+        "Content-Type": "video/mp4",
+        "Content-Range": `bytes 0-${fileBuf.byteLength - 1}/${fileBuf.byteLength}`,
+        "Content-Length": String(fileBuf.byteLength),
+      },
+      body: new Uint8Array(fileBuf),
+    });
+    return putRes.ok
+      ? { ok: true, publishId: initData.data.publish_id, httpStatus: putRes.status }
+      : { ok: false, httpStatus: putRes.status, error: `TikTok draft upload HTTP ${putRes.status}` };
+  } catch (err) {
+    return { ok: false, httpStatus: 0, error: err instanceof Error ? err.message : "TikTok inbox draft upload failed" };
+  }
+}
+
+export function buildManualPublishingPackage(params: {
+  platform: "youtube" | "facebook" | "tiktok" | "instagram";
+  title: string;
+  caption: string;
+  tags: string[];
+  videoRelPath: string;
+  srtRelPath?: string;
+  thumbnailRelPath?: string;
+  reason: string;
+}) {
+  return {
+    mode: "manual_native_export",
+    platform: params.platform,
+    reason: params.reason,
+    title: params.title,
+    caption: params.caption,
+    tags: params.tags,
+    files: {
+      video: params.videoRelPath,
+      subtitlesSrt: params.srtRelPath ?? null,
+      thumbnail: params.thumbnailRelPath ?? null,
+    },
+    checklist: [
+      "Verify human/guardian approval before uploading manually.",
+      `Upload ${params.videoRelPath} in the official ${params.platform} creator app/studio.`,
+      params.srtRelPath ? `Attach closed captions (${params.srtRelPath}).` : "Verify on-screen captions are legible.",
+      "Set accurate audience / Made for Kids declaration.",
+    ],
+  };
+}

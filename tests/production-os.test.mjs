@@ -25,6 +25,7 @@ import { PROVIDERS } from "../src/lib/providers.ts";
 
 const ROOT = process.cwd();
 
+
 test("Production OS resolves prompts from the canonical 40-agent roster", () => {
   assert.equal(AGENTS.length, 40);
   assert.equal(new Set(AGENTS.map((agent) => agent.id)).size, 40);

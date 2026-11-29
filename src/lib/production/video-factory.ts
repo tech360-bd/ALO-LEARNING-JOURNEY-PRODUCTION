@@ -66,6 +66,9 @@ export interface LocalVideoRenderResult {
   srtRelPath: string;
   vttRelPath: string;
   thumbnailRelPath: string;
+  outputChecksum: string;
+  subtitleMode: "bn" | "en" | "bilingual";
+  ffmpegLog: string;
   voiceEngine: string;
   quality: VideoQualityCheckReport;
   commandSummary: string;
@@ -94,7 +97,11 @@ function formatVttTime(sec: number): string {
   return formatSrtTime(sec).replace(",", ".");
 }
 
-export function buildSubtitlesFromLines(lines: string[], totalDurationSec: number): {
+export function buildSubtitlesFromLines(
+  lines: string[],
+  totalDurationSec: number,
+  options?: { mode?: "bn" | "en" | "bilingual"; bilingualCompanionLines?: string[] }
+): {
   segments: TranscriptSegment[];
   srt: string;
   vtt: string;
@@ -103,11 +110,17 @@ export function buildSubtitlesFromLines(lines: string[], totalDurationSec: numbe
   const safeLines = cleanLines.length > 0 ? cleanLines : ["ALO Learning Journey — Verified Guidance"];
   const sliceSec = Math.max(1.5, totalDurationSec / safeLines.length);
 
-  const segments: TranscriptSegment[] = safeLines.map((text, idx) => ({
-    start: Number((idx * sliceSec).toFixed(2)),
-    end: Number(Math.min(totalDurationSec, (idx + 1) * sliceSec).toFixed(2)),
-    text,
-  }));
+  const segments: TranscriptSegment[] = safeLines.map((text, idx) => {
+    const companion =
+      options?.mode === "bilingual" && options.bilingualCompanionLines?.[idx]?.trim()
+        ? `\n${options.bilingualCompanionLines[idx].trim()}`
+        : "";
+    return {
+      start: Number((idx * sliceSec).toFixed(2)),
+      end: Number(Math.min(totalDurationSec, (idx + 1) * sliceSec).toFixed(2)),
+      text: `${text}${companion}`,
+    };
+  });
 
   const srt = segments
     .map((seg, idx) => `${idx + 1}\n${formatSrtTime(seg.start)} --> ${formatSrtTime(seg.end)}\n${seg.text}\n`)
@@ -207,6 +220,8 @@ export async function renderLocalEducationalVideo(params: {
   title: string;
   scriptText: string;
   language?: "bn" | "en";
+  subtitleMode?: "bn" | "en" | "bilingual";
+  bilingualCompanionScript?: string;
   aspect?: VideoAspectKey;
   durationPreset?: DurationPresetKey;
   targetDurationSec?: number;
@@ -219,6 +234,7 @@ export async function renderLocalEducationalVideo(params: {
   const aspect: VideoAspectKey = params.aspect && params.aspect in VIDEO_ASPECT_PRESETS ? params.aspect : "9:16";
   const spec = VIDEO_ASPECT_PRESETS[aspect];
   const lang = params.language === "en" ? "en" : "bn";
+  const subtitleMode = params.subtitleMode === "bilingual" ? "bilingual" : lang;
   const workDir = path.join(PRODUCTION_MEDIA_ROOT, params.projectId, `render_${randomUUID().slice(0, 8)}`);
   await fs.mkdir(workDir, { recursive: true, mode: 0o700 });
 
@@ -236,9 +252,15 @@ export async function renderLocalEducationalVideo(params: {
     )
   );
 
-  // 2. Generate timed SRT & VTT subtitles
+  // 2. Generate timed SRT & VTT subtitles (BN, EN, or bilingual)
   const lines = splitLongVideoScript(cleanScript, 72).slice(0, 14);
-  const subs = buildSubtitlesFromLines(lines, durationSec);
+  const companionLines = params.bilingualCompanionScript
+    ? splitLongVideoScript(params.bilingualCompanionScript.trim(), 72).slice(0, 14)
+    : undefined;
+  const subs = buildSubtitlesFromLines(lines, durationSec, {
+    mode: subtitleMode,
+    bilingualCompanionLines: companionLines,
+  });
   const srtPath = path.join(workDir, "subtitles.srt");
   const vttPath = path.join(workDir, "subtitles.vtt");
   await Promise.all([
@@ -288,7 +310,8 @@ export async function renderLocalEducationalVideo(params: {
     "-shortest",
     videoPath,
   ];
-  await execAsync(ffmpeg, ffArgs, 120_000);
+  const ffStdout = await execAsync(ffmpeg, ffArgs, 120_000);
+  const ffmpegLog = String(ffStdout || `ffmpeg rendered ${spec.width}x${spec.height} @ ${durationSec}s`).trim().slice(-2000);
 
   // 4. Extract verified JPEG thumbnail from frame at 1s
   await execAsync(
@@ -339,6 +362,8 @@ export async function renderLocalEducationalVideo(params: {
       metadataJson: JSON.stringify({
         assetHonestyLabel: "rendered_motion_graphic",
         voiceEngine: speech.engine,
+        subtitleMode,
+        outputChecksum: checksum,
         audioRelPath,
         srtRelPath,
         vttRelPath,
@@ -353,7 +378,12 @@ export async function renderLocalEducationalVideo(params: {
       versionNumber: 1,
       filePath: videoRelPath,
       preset: aspect === "9:16" ? "facebook_reels" : "youtube_landscape",
-      operationsJson: JSON.stringify(["local_voiceover", "hind_siliguri_motion_graphic", "loudnorm", "srt_vtt", "ffprobe_quality_check"]),
+      operationsJson: JSON.stringify({
+        operations: ["local_voiceover", "hind_siliguri_motion_graphic", "loudnorm", "srt_vtt", "ffprobe_quality_check"],
+        subtitleMode,
+        outputChecksum: checksum,
+        ffmpegLog,
+      }),
       ffmpegCommandSummary: `ffmpeg -f lavfi -i color/drawtext -i voiceover.wav (${spec.width}x${spec.height}, ${durationSec}s)`,
       durationSec: quality.durationSec,
       width: quality.width,
@@ -405,8 +435,47 @@ export async function renderLocalEducationalVideo(params: {
     srtRelPath,
     vttRelPath,
     thumbnailRelPath,
+    outputChecksum: checksum,
+    subtitleMode,
+    ffmpegLog,
     voiceEngine: speech.engine,
     quality,
     commandSummary: version.ffmpegCommandSummary ?? "ffmpeg local render",
   };
+}
+
+export async function repurposeVideoMultiPlatform(params: {
+  projectId: string;
+  title: string;
+  scriptText: string;
+  language?: "bn" | "en";
+  subtitleMode?: "bn" | "en" | "bilingual";
+  bilingualCompanionScript?: string;
+}): Promise<{
+  vertical9x16: LocalVideoRenderResult;
+  youtube16x9: LocalVideoRenderResult;
+}> {
+  const vertical9x16 = await renderLocalEducationalVideo({
+    projectId: params.projectId,
+    title: params.title,
+    scriptText: params.scriptText,
+    language: params.language,
+    subtitleMode: params.subtitleMode,
+    bilingualCompanionScript: params.bilingualCompanionScript,
+    aspect: "9:16",
+    durationPreset: "clip_30_60",
+  });
+
+  const youtube16x9 = await renderLocalEducationalVideo({
+    projectId: params.projectId,
+    title: params.title,
+    scriptText: params.scriptText,
+    language: params.language,
+    subtitleMode: params.subtitleMode,
+    bilingualCompanionScript: params.bilingualCompanionScript,
+    aspect: "16:9",
+    durationPreset: "lesson_2_5m",
+  });
+
+  return { vertical9x16, youtube16x9 };
 }

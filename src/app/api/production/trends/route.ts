@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import { requireOwnerOrResponse } from "@/lib/auth";
 import {
   DEFAULT_TREND_SOURCES,
+  discoverAudienceIntelligence,
   getTrendCategories,
   listTrendOpportunities,
   promoteTrendToProductionProject,
@@ -65,6 +66,16 @@ export async function POST(req: Request) {
       format: typeof body.format === "string" ? body.format : "short_15_30",
     });
     return NextResponse.json(promoted, { status: 201 });
+  }
+
+  if (body.action === "audience_intelligence") {
+    const audience = await discoverAudienceIntelligence({
+      segment: typeof body.segment === "string" ? body.segment : undefined,
+      customFeedUrls: Array.isArray(body.customFeedUrls)
+        ? body.customFeedUrls.filter((u: unknown): u is string => typeof u === "string")
+        : undefined,
+    });
+    return NextResponse.json(audience);
   }
 
   return NextResponse.json({ error: `Unsupported action: ${body.action}` }, { status: 400 });

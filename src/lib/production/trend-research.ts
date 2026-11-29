@@ -4,6 +4,16 @@ import { isUrlSafe } from "@/lib/ssrf";
 import { analyzeEducationalClaimText } from "@/lib/production/ideas-research";
 
 export const DEFAULT_TREND_CATEGORIES = [
+  "Parents of toddlers",
+  "Parents of preschool children",
+  "Early learning",
+  "Language development",
+  "Child psychology and development",
+  "Parenting education",
+  "Home learning",
+  "Educational activities",
+  "Family learning routines",
+  "Bengali and English learning",
   "Study abroad",
   "International student admissions",
   "Student visa updates",
@@ -21,6 +31,29 @@ export const DEFAULT_TREND_CATEGORIES = [
   "Education policy changes",
   "Seasonal and current affairs",
 ] as const;
+
+export const AUDIENCE_INTELLIGENCE_SEGMENTS = [
+  { id: "parents_toddlers", label: "Parents of toddlers (1–3y)", languageFocus: "bn/en" },
+  { id: "parents_preschool", label: "Parents of preschool children (3–5y)", languageFocus: "bn/en" },
+  { id: "early_learning", label: "Early learning & play-based literacy", languageFocus: "bn/en" },
+  { id: "language_development", label: "Bengali & English language development", languageFocus: "bn/en" },
+  { id: "child_psychology", label: "Child psychology & emotional regulation", languageFocus: "bn/en" },
+  { id: "parenting_education", label: "Parenting education & screen-healthy habits", languageFocus: "bn/en" },
+  { id: "home_learning", label: "Home learning & family routines", languageFocus: "bn/en" },
+  { id: "educational_activities", label: "Hands-on educational activities", languageFocus: "bn/en" },
+] as const;
+
+export interface AudienceIntelligenceInsight {
+  sourceUrl: string;
+  sourceName: string;
+  collectedAt: string;
+  topic: string;
+  audienceSegment: string;
+  audienceRelevance: number;
+  evidence: string;
+  confidence: "high" | "medium" | "low";
+  suggestedAngle: string;
+}
 
 export type TrendClassification =
   | "breaking_time_sensitive"
@@ -295,6 +328,10 @@ export async function runRealTimeTrendResearch(options?: {
   categories: string[];
   sources: TrendSourceHealth[];
   reports: TopicResearchReport[];
+  risingThemes: string[];
+  seasonalThemes: string[];
+  contentGaps: string[];
+  audienceQuestions: string[];
 }> {
   const checkedAt = new Date().toISOString();
   const categories = await getTrendCategories();
@@ -609,7 +646,71 @@ export async function runRealTimeTrendResearch(options?: {
   }
 
   reports.sort((a, b) => b.score.finalScore - a.score.finalScore);
-  return { checkedAt, categories, sources: sourceHealth, reports };
+
+  const risingThemes = reports
+    .filter((r) => r.score.classification === "rising" || r.score.classification === "breaking_time_sensitive")
+    .slice(0, 6)
+    .map((r) => r.topicTitle);
+  const seasonalThemes = reports
+    .filter((r) => r.score.classification === "seasonal" || /season|ramadan|eid|winter|summer|intake|admission|back to school/i.test(r.topicTitle))
+    .slice(0, 6)
+    .map((r) => r.topicTitle);
+  const contentGaps = reports
+    .filter((r) => r.score.competition >= 65)
+    .slice(0, 6)
+    .map((r) => `${r.topicTitle} (${r.category})`);
+  const audienceQuestions = Array.from(new Set(reports.flatMap((r) => r.audienceQuestions))).slice(0, 10);
+
+  return {
+    checkedAt,
+    categories,
+    sources: sourceHealth,
+    reports,
+    risingThemes,
+    seasonalThemes,
+    contentGaps,
+    audienceQuestions,
+  };
+}
+
+export async function discoverAudienceIntelligence(options?: {
+  segment?: string;
+  customFeedUrls?: string[];
+}): Promise<{
+  collectedAt: string;
+  segments: typeof AUDIENCE_INTELLIGENCE_SEGMENTS;
+  insights: AudienceIntelligenceInsight[];
+  privacyNote: string;
+}> {
+  const discovery = await runRealTimeTrendResearch({
+    region: "BD",
+    customFeedUrls: options?.customFeedUrls,
+  });
+
+  const insights: AudienceIntelligenceInsight[] = discovery.reports.slice(0, 12).map((r, idx) => {
+    const seg =
+      options?.segment ||
+      AUDIENCE_INTELLIGENCE_SEGMENTS[idx % AUDIENCE_INTELLIGENCE_SEGMENTS.length].label;
+    const primarySource = r.sourceLinks[0];
+    return {
+      sourceUrl: primarySource?.url || "internal://alo/research",
+      sourceName: primarySource?.publisher || "ALO Internal Research",
+      collectedAt: r.researchedAt,
+      topic: r.topicTitle,
+      audienceSegment: seg,
+      audienceRelevance: r.score.audienceRelevance,
+      evidence: r.keyFacts[0] || r.score.reason,
+      confidence: r.officialSourceVerified ? "high" : r.sourceLinks.length > 0 ? "medium" : "low",
+      suggestedAngle: r.suggestedAngles[0] || "Parent-guided Bengali/English educational activity",
+    };
+  });
+
+  return {
+    collectedAt: discovery.checkedAt,
+    segments: AUDIENCE_INTELLIGENCE_SEGMENTS,
+    insights,
+    privacyNote: "Aggregated educational & public research only — zero child PII and zero individual behavioral profiling.",
+  };
 }
 
 export async function listTrendOpportunities(limit = 40): Promise<TopicResearchReport[]> {

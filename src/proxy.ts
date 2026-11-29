@@ -34,6 +34,7 @@ function isPublicPath(request: NextRequest): boolean {
   if (pathname === "/login" || pathname.startsWith("/login/")) return true;
   if (pathname === "/contact" || pathname.startsWith("/contact/")) return true;
   if (pathname.startsWith("/watch/") && request.method === "GET") return true;
+  if (pathname.startsWith("/topics/") && request.method === "GET") return true;
   if (pathname === "/api/contact" || pathname.startsWith("/api/contact/")) return true;
   if (pathname === "/api/health" && searchParams.get("details") !== "1") return true;
   if (pathname === "/api/v1/auth/refresh" && request.method === "POST") return true;
