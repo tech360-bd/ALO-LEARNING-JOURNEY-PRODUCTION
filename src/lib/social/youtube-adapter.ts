@@ -187,6 +187,37 @@ export async function setYouTubeThumbnail(params: {
   }
 }
 
+export async function addVideoToYouTubePlaylist(params: {
+  accessToken: string;
+  videoId: string;
+  playlistId: string;
+}): Promise<{ ok: boolean; playlistItemId?: string; httpStatus: number; error?: string }> {
+  try {
+    const res = await fetch("https://www.googleapis.com/youtube/v3/playlistItems?part=snippet", {
+      method: "POST",
+      redirect: "error",
+      signal: AbortSignal.timeout(15_000),
+      headers: {
+        Authorization: `Bearer ${params.accessToken}`,
+        "Content-Type": "application/json; charset=UTF-8",
+      },
+      body: JSON.stringify({
+        snippet: {
+          playlistId: params.playlistId,
+          resourceId: { kind: "youtube#video", videoId: params.videoId },
+        },
+      }),
+    });
+    if (!res.ok) {
+      return { ok: false, httpStatus: res.status, error: `YouTube playlistItems HTTP ${res.status}` };
+    }
+    const data = (await res.json()) as { id?: string };
+    return { ok: true, playlistItemId: data.id, httpStatus: res.status };
+  } catch (err) {
+    return { ok: false, httpStatus: 0, error: err instanceof Error ? err.message : "Playlist insert failed" };
+  }
+}
+
 export async function fetchYouTubeAnalytics(params: {
   accessToken: string;
   startDate: string;
@@ -197,7 +228,10 @@ export async function fetchYouTubeAnalytics(params: {
     url.searchParams.set("ids", "channel==MINE");
     url.searchParams.set("startDate", params.startDate);
     url.searchParams.set("endDate", params.endDate);
-    url.searchParams.set("metrics", "views,estimatedMinutesWatched,averageViewDuration,averageViewPercentage,subscribersGained");
+    url.searchParams.set(
+      "metrics",
+      "views,estimatedMinutesWatched,averageViewDuration,averageViewPercentage,shares,subscribersGained,subscribersLost"
+    );
 
     const res = await fetch(url.toString(), {
       method: "GET",
@@ -216,7 +250,10 @@ export async function fetchYouTubeAnalytics(params: {
         watchTimeSec: Math.round(Number(row[1] ?? 0) * 60),
         avgViewDurationSec: Number(row[2] ?? 0),
         retentionPct: Number(row[3] ?? 0),
-        followerDelta: Number(row[4] ?? 0),
+        shares: Number(row[4] ?? 0),
+        subscribersGained: Number(row[5] ?? 0),
+        subscribersLost: Number(row[6] ?? 0),
+        followerDelta: Number(row[5] ?? 0) - Number(row[6] ?? 0),
       },
     };
   } catch (err) {

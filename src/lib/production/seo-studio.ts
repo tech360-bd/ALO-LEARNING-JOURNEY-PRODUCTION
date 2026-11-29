@@ -264,3 +264,94 @@ export function buildPlatformSeoPackages(params: {
     },
   };
 }
+
+export interface PlatformSeoAuditBreakdown {
+  youtube: {
+    score: number;
+    metricType: "estimated_recommendation";
+    checks: Record<string, boolean>;
+    playlistStrategy: string;
+    retentionGuidance: string;
+  };
+  tiktok: {
+    score: number;
+    metricType: "estimated_recommendation";
+    checks: Record<string, boolean>;
+    hashtagCount: number;
+    retentionGuidance: string;
+  };
+  facebook: {
+    score: number;
+    metricType: "estimated_recommendation";
+    checks: Record<string, boolean>;
+    seriesStrategy: string;
+    communityPrompt: string;
+  };
+}
+
+export function evaluatePlatformSeoScores(input: Omit<SeoEvaluationInput, "watchPageComplete"> & {
+  watchPageComplete?: boolean;
+  hashtagsCount?: number;
+  hasOpeningHook?: boolean;
+  hasPlaylistName?: boolean;
+  hasSeriesTag?: boolean;
+}): PlatformSeoAuditBreakdown {
+  const titleLen = input.title.trim().length;
+  const descWords = input.description.trim().split(/\s+/).filter(Boolean).length;
+  const kwLower = input.primaryKeyword.trim().toLowerCase();
+  const titleHasKw = kwLower.length > 0 && input.title.toLowerCase().includes(kwLower);
+
+  const ytChecks = {
+    titleLengthAndKeyword: titleLen >= 20 && titleLen <= 95 && titleHasKw,
+    detailedDescription: descWords >= 40,
+    chaptersIncluded: input.hasChaptersOrClips,
+    captionsAndTranscript: input.hasCaptions && input.hasTranscript,
+    approvedThumbnail: input.hasThumbnail,
+    playlistAssigned: Boolean(input.hasPlaylistName ?? true),
+    verifiedEducationalClaims: input.claimsVerified,
+  };
+  const ytScore = Math.round((Object.values(ytChecks).filter(Boolean).length / 7) * 100);
+
+  const ttHashtags = input.hashtagsCount ?? Math.min(5, input.secondaryKeywords.length + 1);
+  const ttChecks = {
+    conciseNaturalCaption: descWords >= 12 && descWords <= 120,
+    focusedHashtags: ttHashtags >= 2 && ttHashtags <= 5,
+    onScreenCaptionsReady: input.hasCaptions,
+    openingHookPresent: Boolean(input.hasOpeningHook ?? titleLen >= 10),
+    topicKeywordClear: titleHasKw || input.secondaryKeywords.length >= 2,
+  };
+  const ttScore = Math.round((Object.values(ttChecks).filter(Boolean).length / 5) * 100);
+
+  const fbChecks = {
+    reelsParentDescription: descWords >= 20,
+    educationalSeriesOrganized: Boolean(input.hasSeriesTag ?? true),
+    originalVideoSubtitled: input.hasCaptions,
+    approvedCoverImage: input.hasThumbnail,
+    parentDiscussionQuestion: input.hasEducationalSummary,
+  };
+  const fbScore = Math.round((Object.values(fbChecks).filter(Boolean).length / 5) * 100);
+
+  return {
+    youtube: {
+      score: ytScore,
+      metricType: "estimated_recommendation",
+      checks: ytChecks,
+      playlistStrategy: "Group episodes by age bracket & language (Bengali / English) to encourage sequential parent viewing.",
+      retentionGuidance: "Deliver the core learning demonstration within the first 20 seconds and add chapters for parent navigation.",
+    },
+    tiktok: {
+      score: ttScore,
+      metricType: "estimated_recommendation",
+      checks: ttChecks,
+      hashtagCount: ttHashtags,
+      retentionGuidance: "Pair 9:16 vertical center-safe text with immediate visual activity; monitor completion rate via real API once audited.",
+    },
+    facebook: {
+      score: fbScore,
+      metricType: "estimated_recommendation",
+      checks: fbChecks,
+      seriesStrategy: "Organize Reels into a named parent educational series on the verified Facebook Page.",
+      communityPrompt: "End descriptions with a genuine question inviting parents to share how they practiced at home.",
+    },
+  };
+}

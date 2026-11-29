@@ -1,11 +1,15 @@
 import { NextResponse } from "next/server";
 import { requireOwnerOrResponse } from "@/lib/auth";
 import {
+  buildAudienceRetentionIntelligence,
   cancelProductionJob,
   dispatchNextProductionJob,
   generateGrowthControlSummary,
+  getPublishingCalendar,
   listProductionJobs,
+  recordGrowthExperimentResult,
 } from "@/lib/production/jobs-and-growth";
+import { evaluatePlatformSeoScores } from "@/lib/production/seo-studio";
 import {
   runContentRepurposingWorkflow,
   runSearchOpportunityWorkflow,
@@ -30,13 +34,16 @@ export async function GET(req: Request) {
   const daysRaw = Number(url.searchParams.get("days") ?? "0");
   const days = Number.isFinite(daysRaw) && daysRaw > 0 ? daysRaw : undefined;
 
-  const [summary, socialMatrix, seoIntelligence, costMonitor, recentJobs] = await Promise.all([
-    generateGrowthControlSummary(),
-    getFullSocialCapabilityReport(),
-    analyzeContentSeoIntelligence(),
-    getGrowthCostAndProviderReport(),
-    listProductionJobs({ search, status, days, limit: 30 }),
-  ]);
+  const [summary, socialMatrix, seoIntelligence, costMonitor, recentJobs, calendar, retentionIntelligence] =
+    await Promise.all([
+      generateGrowthControlSummary(),
+      getFullSocialCapabilityReport(),
+      analyzeContentSeoIntelligence(),
+      getGrowthCostAndProviderReport(),
+      listProductionJobs({ search, status, days, limit: 30 }),
+      getPublishingCalendar({ days: 14 }),
+      buildAudienceRetentionIntelligence(),
+    ]);
 
   return NextResponse.json({
     summary,
@@ -44,6 +51,8 @@ export async function GET(req: Request) {
     seoIntelligence,
     costMonitor,
     recentJobs,
+    calendar,
+    retentionIntelligence,
   });
 }
 
@@ -128,6 +137,52 @@ export async function POST(req: Request) {
         typeof body.reason === "string" && body.reason.trim() ? body.reason.trim() : undefined
       );
       return NextResponse.json({ job });
+    }
+
+    if (body.action === "platform_seo_scores") {
+      if (typeof body.title !== "string" || typeof body.description !== "string") {
+        return NextResponse.json({ error: "title and description are required." }, { status: 400 });
+      }
+      const platformSeo = evaluatePlatformSeoScores({
+        title: body.title,
+        description: body.description,
+        primaryKeyword: typeof body.primaryKeyword === "string" ? body.primaryKeyword : body.title,
+        secondaryKeywords: Array.isArray(body.secondaryKeywords) ? body.secondaryKeywords.map(String) : [],
+        hasChaptersOrClips: Boolean(body.hasChaptersOrClips),
+        hasCaptions: Boolean(body.hasCaptions),
+        hasTranscript: Boolean(body.hasTranscript),
+        hasThumbnail: Boolean(body.hasThumbnail),
+        hasEducationalSummary: Boolean(body.hasEducationalSummary),
+        claimsVerified: Boolean(body.claimsVerified),
+        watchPageComplete: Boolean(body.watchPageComplete ?? true),
+      });
+      return NextResponse.json({ platformSeo });
+    }
+
+    if (body.action === "record_experiment") {
+      if (typeof body.experimentId !== "string" || !body.experimentId.trim()) {
+        return NextResponse.json({ error: "experimentId is required." }, { status: 400 });
+      }
+      const experiment = await recordGrowthExperimentResult({
+        experimentId: body.experimentId.trim(),
+        variantAViews: Number(body.variantAViews ?? 0),
+        variantBViews: Number(body.variantBViews ?? 0),
+        variantARetention: Number(body.variantARetention ?? 0),
+        variantBRetention: Number(body.variantBRetention ?? 0),
+        sampleSize: Number(body.sampleSize ?? 0),
+        testPeriod: typeof body.testPeriod === "string" ? body.testPeriod : "14d",
+        platform: typeof body.platform === "string" ? body.platform : "youtube",
+        baseline: typeof body.baseline === "string" ? body.baseline : "prior_4_videos",
+        confidenceLimitations:
+          typeof body.confidenceLimitations === "string"
+            ? body.confidenceLimitations
+            : "Small sample organic observation; not statistically significant.",
+        recommendation:
+          typeof body.recommendation === "string"
+            ? body.recommendation
+            : "Continue measuring retention in real platform analytics.",
+      });
+      return NextResponse.json({ experiment });
     }
 
     if (body.action === "export_report") {

@@ -235,3 +235,189 @@ export async function generateMultiFormatBundle(params: {
     generatedAt: new Date().toISOString(),
   };
 }
+
+export interface HookRetentionOptimization {
+  projectId: string;
+  storyboardId: string;
+  language: "bn" | "en";
+  openingHooks: string[];
+  titleAlternatives: string[];
+  captionAlternatives: string[];
+  shortVideoStructure: Array<{ phase: string; seconds: string; purpose: string }>;
+  scenes: Array<{ sceneNumber: number; title: string; dialogue: string; cameraDirection: string; durationSec: number }>;
+  educationalOutcome: string;
+  parentCta: string;
+  subtitleText: string;
+  thumbnailConcepts: Array<{ concept: string; overlayText: string; honestyNote: string }>;
+  provider: string;
+  estimatedCostUsd: number;
+}
+
+export async function optimizeVideoHookAndRetention(params: {
+  projectId: string;
+  language?: "bn" | "en";
+}): Promise<HookRetentionOptimization> {
+  const project = await db.productionProject.findUnique({ where: { id: params.projectId } });
+  if (!project) throw new Error("ProductionProject not found");
+
+  const language: "bn" | "en" = params.language === "en" || project.language === "en" ? "en" : "bn";
+  const safeTopic = scrubPii(project.title).redacted;
+  const objective = scrubPii(project.learningObjective || `Practical parent-guided lesson on ${safeTopic}`).redacted;
+
+  const fallback = {
+    openingHooks: language === "bn"
+      ? [
+          `অভিভাবকরা ${safeTopic} শেখানোর সময় এই ১টি সহজ কৌশল আজই চেষ্টা করুন।`,
+          `শিশুর শেখার আগ্রহ বাড়াতে ৩ মিনিটের বাস্তব পারিবারিক অনুশীলন: ${safeTopic}।`,
+          `${safeTopic} নিয়ে সবচেয়ে সাধারণ ভুল এবং সঠিক পারিবারিক সমাধান।`,
+          `বই ছাড়াই ঘরে বসে কীভাবে শিশুকে ${safeTopic} শেখাবেন?`,
+        ]
+      : [
+          `Try this 1 calm, parent-guided step when teaching ${safeTopic} at home.`,
+          `A 3-minute screen-light family routine for ${safeTopic}.`,
+          `The most common mistake parents make with ${safeTopic} — and a gentle fix.`,
+          `How to turn everyday moments into ${safeTopic} practice.`,
+        ],
+    titleAlternatives: [
+      `${safeTopic}: Calm Parent-Child Activity (${project.ageSuitability})`,
+      `How to Practice ${safeTopic} at Home Step by Step`,
+      `${safeTopic} Guide for Parents & Early Educators`,
+    ],
+    captionAlternatives: [
+      `${safeTopic} — ${objective}. Save this calm home activity to practice together this week.`,
+      `Looking for an age-appropriate way to introduce ${safeTopic}? Here is our step-by-step parent guide.`,
+      `Original Learning Journey family lesson on ${safeTopic} (${project.ageSuitability}). Share your child's favorite step below.`,
+    ],
+    shortVideoStructure: [
+      { phase: "0–4s Curiosity Hook", seconds: "0-4", purpose: "Open directly with a real parent question or everyday learning moment — no misleading clickbait." },
+      { phase: "4–18s Guided Demonstration", seconds: "4-18", purpose: "Show 2 concrete hands-on actions parents and children can repeat immediately." },
+      { phase: "18–32s Child Participation Cue", seconds: "18-32", purpose: "Pause with an age-appropriate prompt so the child responds aloud." },
+      { phase: "32–42s Educational Outcome & Parent CTA", seconds: "32-42", purpose: "Summarize what skill was practiced and invite parents to save or subscribe." },
+    ],
+    scenes: [
+      { sceneNumber: 1, title: "Warm Family Hook", dialogue: `আজ আমরা একসাথে সহজভাবে ${safeTopic} অনুশীলন করব।`, cameraDirection: "Eye-level medium shot, bright natural light", durationSec: 6 },
+      { sceneNumber: 2, title: "Hands-On Demonstration", dialogue: "প্রথমে ছোট একটি দৈনন্দিন উদাহরণ দিয়ে শিশুর মনোযোগ আনুন।", cameraDirection: "Close-up on learning props & parent hands", durationSec: 14 },
+      { sceneNumber: 3, title: "Child Turn & Praise", dialogue: "এখন শিশুকে নিজে বলতে বা দেখাতে সময় দিন এবং প্রচেষ্টার প্রশংসা করুন।", cameraDirection: "Two-shot warm reaction", durationSec: 12 },
+      { sceneNumber: 4, title: "Calm Wrap-Up", dialogue: "প্রতিদিন ৫ মিনিট এভাবে অনুশীলন করলেই আত্মবিশ্বাস গড়ে উঠবে।", cameraDirection: "Medium shot with text overlay", durationSec: 8 },
+    ],
+    educationalOutcome: objective,
+    parentCta: language === "bn"
+      ? "বাসায় অনুশীলনের জন্য ভিডিওটি সেভ করুন এবং পরের পাঠের জন্য সাবস্ক্রাইব করুন।"
+      : "Save this guide for home practice and follow Learning Journey for the next lesson.",
+    thumbnailConcepts: [
+      { concept: "Parent & child smiling over tabletop activity prop", overlayText: safeTopic.slice(0, 32), honestyNote: "Uses real frame or motion-graphic title card; zero exaggerated emotion." },
+      { concept: "Clean 3-step visual checklist card", overlayText: `3 Calm Steps: ${safeTopic.slice(0, 24)}`, honestyNote: "Matches exact steps taught in the video." },
+    ],
+  };
+
+  const aiRes = await chainChat(
+    [
+      {
+        role: "system",
+        content: composeCoreAgentPrompt(
+          ["content_writer", "bn_brand_voice", "video_director", "safety_guardian"],
+          "Optimize educational video hooks and authentic retention for parents and children. Return JSON only with keys: " +
+            "openingHooks (3-5 strings), titleAlternatives (3 strings), captionAlternatives (3 strings), " +
+            "shortVideoStructure (array of {phase,seconds,purpose}), scenes (array of {sceneNumber,title,dialogue,cameraDirection,durationSec}), " +
+            "educationalOutcome (string), parentCta (string), thumbnailConcepts (array of {concept,overlayText,honestyNote}). " +
+            "Never use clickbait, fear-mongering, or unsafe challenges."
+        ),
+      },
+      { role: "user", content: JSON.stringify({ title: safeTopic, language, ageSuitability: project.ageSuitability, objective }) },
+    ],
+    { maxTokens: 1200, temperature: 0.4 },
+    () => JSON.stringify(fallback)
+  );
+
+  let data = fallback;
+  if (!aiRes.fallback) {
+    try {
+      const m = aiRes.text.match(/\{[\s\S]*\}/);
+      const parsed = JSON.parse(m ? m[0] : aiRes.text) as Partial<typeof fallback>;
+      data = {
+        openingHooks: Array.isArray(parsed.openingHooks) && parsed.openingHooks.length >= 3 ? parsed.openingHooks.slice(0, 5).map(String) : fallback.openingHooks,
+        titleAlternatives: Array.isArray(parsed.titleAlternatives) && parsed.titleAlternatives.length >= 3 ? parsed.titleAlternatives.slice(0, 3).map(String) : fallback.titleAlternatives,
+        captionAlternatives: Array.isArray(parsed.captionAlternatives) && parsed.captionAlternatives.length >= 3 ? parsed.captionAlternatives.slice(0, 3).map(String) : fallback.captionAlternatives,
+        shortVideoStructure: Array.isArray(parsed.shortVideoStructure) && parsed.shortVideoStructure.length ? parsed.shortVideoStructure : fallback.shortVideoStructure,
+        scenes: Array.isArray(parsed.scenes) && parsed.scenes.length ? parsed.scenes : fallback.scenes,
+        educationalOutcome: typeof parsed.educationalOutcome === "string" && parsed.educationalOutcome ? parsed.educationalOutcome : fallback.educationalOutcome,
+        parentCta: typeof parsed.parentCta === "string" && parsed.parentCta ? parsed.parentCta : fallback.parentCta,
+        thumbnailConcepts: Array.isArray(parsed.thumbnailConcepts) && parsed.thumbnailConcepts.length ? parsed.thumbnailConcepts : fallback.thumbnailConcepts,
+      };
+    } catch {
+      data = fallback;
+    }
+  }
+
+  const storyboard = await db.productionStoryboard.create({
+    data: {
+      projectId: project.id,
+      title: `Hook & Retention Storyboard — ${safeTopic.slice(0, 100)}`,
+      status: "planned",
+    },
+  });
+
+  for (const s of data.scenes) {
+    await db.storyboardScene.create({
+      data: {
+        storyboardId: storyboard.id,
+        sceneNumber: s.sceneNumber,
+        title: s.title.slice(0, 120),
+        cameraDirection: s.cameraDirection,
+        dialogue: s.dialogue,
+        estimatedDurationSec: Math.max(4, Math.round(s.durationSec || 10)),
+      },
+    });
+  }
+
+  const cost = estimateCost(aiRes.provider, aiRes.model, aiRes.promptTokens ?? 0, aiRes.completionTokens ?? 0);
+  const subtitleText = [data.openingHooks[0], ...data.scenes.map((s) => s.dialogue), data.parentCta].join("\n");
+
+  return {
+    projectId: project.id,
+    storyboardId: storyboard.id,
+    language,
+    ...data,
+    subtitleText,
+    provider: aiRes.provider,
+    estimatedCostUsd: cost.estimatedCostUsd,
+  };
+}
+
+export async function generateParentCommunityPack(params: {
+  topic: string;
+  projectId?: string;
+  language?: "bn" | "en";
+}) {
+  const cleanTopic = scrubPii(params.topic.trim()).redacted;
+  const language = params.language === "en" ? "en" : "bn";
+  return {
+    projectId: params.projectId ?? null,
+    topic: cleanTopic,
+    language,
+    parentQuestionPrompts: [
+      `What is the biggest daily challenge your family faces with "${cleanTopic}"?`,
+      `Which age-adapted step worked best for your child this week?`,
+    ],
+    discussionTopics: [
+      `Building a calm 10-minute evening routine around ${cleanTopic}`,
+      `Bilingual Bengali + English vocabulary games without extra screen time`,
+    ],
+    weeklyLearningChallenge: {
+      title: `7-Day Calm Family Practice: ${cleanTopic}`,
+      dailyPrompt: "Spend 5 minutes on one hands-on turn-taking activity and celebrate effort over perfection.",
+    },
+    familyActivitySuggestion: `Use everyday household items (cups, cards, or picture books) to practice ${cleanTopic} together.`,
+    newsletterSubscriptionCta: "Parents can opt in on learn.alolabs.net/contact for weekly printable family activity guides (consent required).",
+    commentModerationPolicy: {
+      automatedSpam: false,
+      unsolicitedBulkDms: false,
+      engagementPods: false,
+      humanModerationChecklist: [
+        "Verify every reply uses warm, respectful, non-medical educational guidance.",
+        "Never ask parents to share children's full names, schools, or private photos in public comments.",
+      ],
+    },
+    generatedAt: new Date().toISOString(),
+  };
+}

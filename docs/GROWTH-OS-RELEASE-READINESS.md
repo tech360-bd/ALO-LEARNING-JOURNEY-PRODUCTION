@@ -27,9 +27,20 @@ Do **not** run against production without explicit owner approval and GitHub `pr
 1. **Application Code Rollback:** Switch the atomic release symlink back to `PREV_TARGET` (`scripts/deploy-production.sh` rollback target) and run `pm2 reload learn --update-env`.
 2. **Database Recovery:** Because `20261128000000_learning_journey_production_os` is strictly additive (19 new tables, zero modified existing tables), rolling back application code leaves existing Learning Journey, CRM, MarketingOS, and Voice tables untouched. If full schema reversion is required, restore from the pre-deploy `mysqldump` snapshot taken in Step 1.
 
-## 4. Required Owner Approvals & Environment Setup Before Production Activation
+## 4. Organic Audience Growth Engine Modules (Follow-On Phase)
 
-1. Merge PR #54 to `main` (reconciled with PR #55 canonical Core Agent bridge).
+Extended existing Growth OS services in place with zero duplicate tables or parallel services:
+
+- **Audience & Trend Intelligence (`src/lib/production/trend-research.ts`):** Added 10 parent/early-learning/Bengali-English segments, `discoverAudienceIntelligence()` (real source URL, name, timestamp, evidence, confidence; zero child PII/profiling), and seasonal/content-gap/question aggregation.
+- **Hook & Retention Optimizer + Parent Community Pack (`src/lib/production/content-factory.ts`):** Added `optimizeVideoHookAndRetention()` (3–5 safe hooks, 3 title/caption variants, scene storyboard, educational outcome, parent CTA, thumbnail concepts) and `generateParentCommunityPack()` (no auto-spam, no bulk DMs, no engagement pods).
+- **Bilingual & Multi-Platform FFmpeg Video Studio (`src/lib/production/video-factory.ts`):** Added `subtitleMode: "bn" | "en" | "bilingual"`, `repurposeVideoMultiPlatform()` (`9:16` + `16:9` MP4s with FFprobe validation), FFmpeg execution logs, and SHA-256 `outputChecksum`.
+- **Platform-Specific SEO Scoring (`src/lib/production/seo-studio.ts`):** Added `evaluatePlatformSeoScores()` scoring YouTube, TikTok, and Facebook separately (`metricType: "estimated_recommendation"`).
+- **Distribution, Calendar & Retention Intelligence (`src/lib/social/{youtube,tiktok}-adapter.ts`, `src/lib/production/jobs-and-growth.ts`):** Added `addVideoToYouTubePlaylist()`, `initTikTokInboxDraftUpload()`, `buildManualPublishingPackage()`, `getPublishingCalendar()`, `buildAudienceRetentionIntelligence()` (marks unsynced platforms `NOT_AVAILABLE`), and `recordGrowthExperimentResult()`.
+- **Owned SEO Assets (`src/app/watch/[slug]/page.tsx`, `src/app/topics/[slug]/page.tsx`, `src/app/sitemap.ts`, `public/robots.txt`, `src/proxy.ts`):** Added `generateMetadata` (canonical, Open Graph, language), breadcrumbs + `BreadcrumbList` JSON-LD, accessible captions/transcript details, safety-gated `/topics/[slug]` topic pages, and `sitemap.xml` / `video-sitemap.xml` entries.
+
+## 5. Required Owner Approvals & Environment Setup Before Production Activation
+
+1. Review & approve the Organic Audience Growth Engine PR before merging to `main` (PR #54 already merged).
 2. Configure server-side PM2 env / `.env` (escaped `scrypt\$…\$…` if in `.env`) for `DATABASE_URL`, `NEXTAUTH_SECRET`, `ADMIN_EMAIL`, `ADMIN_PASSWORD_HASH`, `JWT_SECRET`, `VAULT_MASTER_KEY`, and `ADMIN_OTP_REQUIRED`.
-3. Authorize Google OAuth (`GOOGLE_OAUTH_CLIENT_ID`/`SECRET`) and Meta App (`META_APP_ID`/`SECRET`) for live publishing & analytics (currently `NOT VERIFIED` without live credentials).
+3. Authorize Google OAuth (`GOOGLE_OAUTH_CLIENT_ID`/`SECRET`), Meta App (`META_APP_ID`/`SECRET`), and TikTok Developer App (`TIKTOK_CLIENT_KEY`/`SECRET`) for live publishing & analytics (currently `NOT VERIFIED` without live credentials).
 4. Approve `.github/workflows/deploy.yml` in GitHub `production` environment (`VPS_DEPLOY_ENABLED=true`).
