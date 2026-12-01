@@ -53,6 +53,13 @@ export default function SocialView() {
     load();
   }, []);
 
+  // The badge and the per-card copy must be derived from the tenant's real
+  // provider state. Previously the header claimed "OAuth + PKCE" for every
+  // platform even though only the OAuth-capable ones can start a flow, and
+  // platforms with no credentials say nothing about it.
+  const oauthSupported = list.filter((p) => p.oauth_supported).length;
+  const missingCredentials = list.filter((p) => p.oauth_supported && !p.provider_verified).length;
+
   /**
    * This view no longer performs connection changes. It points operators at the
    * canonical OAuth flow and reports the real Integration status.
@@ -70,7 +77,8 @@ export default function SocialView() {
         icon={<Send className="h-5 w-5" />}
         action={
           <Badge className="bg-emerald-100 text-emerald-700 hover:bg-emerald-100">
-            <ShieldCheck className="h-3 w-3 mr-1" /> OAuth + PKCE
+            <ShieldCheck className="h-3 w-3 mr-1" />
+            {loading ? "Checking…" : `${oauthSupported} of ${list.length} support OAuth`}
           </Badge>
         }
       />
@@ -179,6 +187,13 @@ export default function SocialView() {
           <KeyRound className="h-5 w-5 text-amber-600 shrink-0 mt-0.5" />
           <div className="text-xs text-amber-800">
             <p className="font-semibold">গুরুত্বপূর্ণ — OAuth বাস্তবতা</p>
+            {!loading && (
+              <p className="mt-1 font-medium">
+                {missingCredentials === 0
+                  ? "Every OAuth-capable platform is provider-verified."
+                  : `${missingCredentials} OAuth-capable platform(s) are not provider-verified yet — open Social Accounts to connect them.`}
+              </p>
+            )}
             <p className="mt-1">
               প্রতিটি প্ল্যাটফর্মের নিজস্ব OAuth flow ও app review প্রক্রিয়া আছে। সংযোগ শুধু তখনই &quot;connected&quot; হবে যখন একটি বাস্তব provider token ও account ID পাওয়া যাবে। এই ডেমোতে external_setup_required স্ট্যাটাস সৎভাবে দেখানো হয়েছে।
             </p>
