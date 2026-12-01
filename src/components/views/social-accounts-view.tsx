@@ -362,8 +362,17 @@ export function SocialAccountsView() {
           void load();
         }, 700);
       } else {
-        // Same-tab fallback when popups are blocked — the callback still returns
-        // to the dashboard, so nothing is lost.
+        // Popups are blocked. Do NOT leave the dashboard: the error branches of
+        // the callback redirect to /dashboard?view=integrations, which would
+        // strand the operator in a different view with no way back to the
+        // connection they were setting up. Navigate this tab to the provider and
+        // tell the user what to expect on return.
+        setPendingMessage(
+          `Your browser blocked the sign-in window, so ${provider.label} will open in this tab. After you authorize, the dashboard will re-check automatically.`,
+        );
+        toast.message("Opening the provider in this tab", {
+          description: "Popup was blocked. Your connection will be re-checked when you come back.",
+        });
         window.location.assign(payload.authorization_url);
       }
     } catch (error) {

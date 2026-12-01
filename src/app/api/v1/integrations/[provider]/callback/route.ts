@@ -89,7 +89,11 @@ export async function GET(request: NextRequest, { params }: { params: Promise<{ 
 
 async function handleCallback(request: NextRequest, params: Promise<{ provider: string }>): Promise<NextResponse> {
   const { provider: providerSlug } = await params;
-  const redirectBase = '/dashboard?view=integrations';
+  // Land back on the connection surface that started the flow. Every non-popup
+  // path (blocked popups, cancelled consent, expired state) redirects here, and
+  // the dashboard reads `?view=` to open this view — otherwise the operator is
+  // dropped on the default view with no route back to the provider they chose.
+  const redirectBase = '/dashboard?view=social-accounts';
   const safeProvider = encodeURIComponent(providerSlug);
   const provider = getProvider(providerSlug);
   if (!provider) {
