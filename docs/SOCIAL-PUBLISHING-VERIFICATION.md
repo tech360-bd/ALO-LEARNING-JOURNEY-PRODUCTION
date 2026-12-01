@@ -36,7 +36,8 @@ When Postiz is configured, the route records provider acceptance only if the ada
 | Provider post id observed | **None.** |
 | Postiz configured | **No** (no `POSTIZ_BASE_URL`/`POSTIZ_API_KEY`/`POSTIZ_WORKSPACE_ID` present). |
 | Route behaviour without Postiz | Verified live: the branch returns `scheduled_local`/`published: false` (contract test asserts the branch text; live 401 unauthenticated confirms auth gating). |
-| Duplicate/ambiguous safeguards | Unchanged; covered by `tests/social-publish-claims.test.mjs` (part of the 540-test suite). |
+| Duplicate/ambiguous safeguards | Unchanged; covered by `tests/social-publish-claims.test.mjs` (part of the 546-test suite). |
+| CI (run 46665940687) | secret scan, validate, Docker smoke and Browser E2E all **PASS** — no CI job publishes to a real provider. |
 
 ## 5. Final status
 

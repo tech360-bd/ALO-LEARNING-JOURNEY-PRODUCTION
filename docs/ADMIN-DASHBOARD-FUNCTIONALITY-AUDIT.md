@@ -1,10 +1,10 @@
 # Admin Dashboard functionality audit
 
 **Code baseline:** `e4d3a4113d8240b66e27b98183b93fd15b8d04d5`, branch `arena/22242227-alo-learning-journey-productio`.
-**Nature of this audit:** source-level inspection of every view mounted by `src/app/dashboard/page.tsx`, plus automated contract tests, a production build, and live HTTP probes against the built server with authentication enforced. **No control was clicked in a browser** (see §7).
+**Nature of this audit:** source-level inspection of every view mounted by `src/app/dashboard/page.tsx`, automated contract tests, a production build, live HTTP probes against the built server with authentication enforced, and CI's Playwright suite (which renders each view and asserts protected boundaries fail closed — it does not exercise the OAuth connection flow; see `ADMIN-DASHBOARD-E2E-REPORT.md`). **No control was clicked through individually in a browser.**
 
 **Overall verdict: `PARTIAL — IMPLEMENTED, SOME TESTS OR PROVIDERS BLOCKED`.**
-No feature is called fully verified. Browser E2E and live provider verification are `BLOCKED`.
+No feature is called fully verified. CI browser E2E passes, but only over view rendering and protected boundaries; live provider verification remains `BLOCKED` because no provider has ever been connected. The first green CI run on this repository is `46665940687`.
 
 ## 1. What is actually mounted
 
@@ -57,12 +57,13 @@ No feature is called fully verified. Browser E2E and live provider verification 
 |---|---|
 | `npx tsc --noEmit` | **PASS** — 0 errors |
 | `npx eslint .` | **PASS** — 0 errors, 0 warnings |
-| `node scripts/run-unit-tests.mjs` | **PASS** — 540 tests, 0 failures |
+| `node scripts/run-unit-tests.mjs` | **PASS** — 546 tests, 0 failures |
 | `npm run build` (standalone + release SHA) | **PASS** |
 | Live boot, `NODE_ENV=production`, auth enforced | `/api/health` → 503 (no DB, no in-app secrets); dashboard → 307 to `/login`; all audited APIs → 401 |
+| CI — all jobs (run 46665940687) | **PASS**: secret scan, validate (lint/typecheck/tests/migrations/drift/backup-restore), Docker smoke, Browser E2E |
 | OAuth callback error paths (live) | `unknown_provider`, `access_denied`, `missing_params` redirects correct; code+state with no datastore → 503 `datastore_unavailable` |
-| Browser E2E | **BLOCKED** — Playwright's Chromium download fails in this sandbox and no system browser exists |
-| Cross-tenant adversarial test | **BLOCKED** — needs two seeded tenants and a browser/API session |
+| Browser E2E | **PASS in CI** (5 tests: public pages, protected boundaries, contact form, admin login, tenant navigation incl. Social Accounts render). Not runnable in the authoring sandbox; does not cover the OAuth flow |
+| Cross-tenant adversarial test | **BLOCKED** — needs two seeded tenants in a real database; the JSON fallback store has no session tables |
 
 Two pre-existing failures were found and fixed while running the suite:
 - `tests/content-writers-defaults.test.mjs` asserted 48 dbgenerated models; the schema has 52, and it did not follow `...spread` identifiers. It also exposed a real omission: `marketplaceConnection.create` did not supply `errorLog`/`retryConfig` (MySQL 1364 on databases created before those defaults). Fixed in `src/app/api/v1/marketplace/projects/[projectId]/connections/route.ts`.
@@ -76,13 +77,23 @@ Two pre-existing failures were found and fixed while running the suite:
 - All provider traffic goes through `requestProviderJson` (HTTPS, public DNS, DNS-pinned sockets, no redirects, bounded body, timeout).
 - `POST /api/tools` now encrypts submitted credentials instead of storing plaintext JSON.
 
-## 5. Deployment / CI evidence (unchanged from baseline)
+## 5. CI: the long-standing red pipeline was a migration bug, and is now fixed
 
-Latest observed run `46309469400` on the baseline SHA: secret scan PASS; network preflight SKIPPED (credentials unusable); Docker build/runtime FAIL at the isolated migration step; CI validation FAIL at the migration step; Browser E2E FAIL before Playwright ran; deployment SKIPPED. `gh run view --log-failed` returned EOF, so the exact migration error is **unknown** — it is not guessed here.
+Every commit on this repository had been failing, and the log archive returned EOF so the cause was unknown. The check-run annotation exposed it:
+
+```
+Migration name: 20261128000000_marketplace_and_business_directory
+Database error code: 1101
+Database error: BLOB, TEXT, GEOMETRY or JSON column 'retryConfig' can't have a default value
+```
+
+MySQL/MariaDB reject a literal default on TEXT; it must be an expression default (`DEFAULT ('{}')`). It was the only such line in eleven migrations. Fixing it exposed a second breakage: `EXPECTED_MIGRATIONS` listed 9 of 11 migrations, so the isolated-MySQL check failed on its own bookkeeping after the schema applied cleanly.
+
+Both are fixed, and each has a test that works without a database (`tests/migration-text-defaults.test.mjs`). Run `46665940687`: secret scan, validate, Docker smoke and Browser E2E all **PASS**.
 
 ## 6. What a reviewer must still do
 
-1. Run the Playwright suite on a machine with a browser and a seeded MySQL database.
-2. Click every control in the 24 nav entries, with success, failure, persistence and cross-tenant denial.
+1. Extend `e2e/app.spec.ts` with the mocked-provider OAuth flow (popup opens, authorize fires, wrong `state_id` rejected, matching one accepted, view stays "Action required").
+2. Click every control in the 24 nav entries, with success, failure, persistence and cross-tenant denial — against a seeded database.
 3. Provide provider credentials + approved test accounts to move any provider past `BLOCKED`.
 4. Follow `PRODUCTION-ACCEPTANCE-REPORT.md` before any deploy.
