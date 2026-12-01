@@ -188,6 +188,68 @@ Point `DATABASE_URL` at the one with the tables **and** the row counts you
 expect. Do not run `prisma migrate reset`, `db push --force-reset`, or a
 migration against the wrong schema — see `MIGRATION-RECOVERY-PLAN.md`.
 
+## Sign-in 401/503 that survives a `.env` edit (2026-12-01)
+
+Two different sign-in systems were being debugged as one, and the pointer was
+misleading. Check which endpoint you are testing before touching a password:
+
+| Endpoint | System | Secret it reads | Database |
+|---|---|---|---|
+| `POST /api/auth/callback/credentials` (what the `/login` page calls via next-auth) | ALO administrator | `ADMIN_EMAIL` + `ADMIN_PASSWORD_HASH` (scrypt) | **none** |
+| `POST /api/auth/login` | MarketingOS (`/dashboard`) | `User.passwordHash` (bcrypt) | MySQL |
+
+A 401 from `/api/auth/login` therefore says **nothing** about
+`ADMIN_PASSWORD_HASH`. On 2026-12-01 that 401 was read as "the admin hash is
+wrong", a new hash was written to the DB, and the real fault was never fixed: the
+log line `[auth/config] … hashState=interpolated` had already named it.
+
+`hashState=interpolated` means `ADMIN_PASSWORD_HASH` reached the process, but not
+as a parsable hash — `parseAdminPasswordHash()` rejected it while the raw string
+still began with `scrypt`. `src/lib/auth-config.ts` accepts exactly two forms:
+
+- the literal hash — `scrypt$<22 chars>$<86 chars>`
+- the escaped hash — `scrypt\$<22 chars>\$<86 chars>`
+
+Anything else that starts with `scrypt` is reported as `interpolated`.
+
+Which loader can damage it matters, because they disagree:
+
+| Loader | Bare `scrypt$a$b` | Escaped `scrypt\$a\$b` |
+|---|---|---|
+| `node --env-file` (PM2 interpreter args) | **kept byte-for-byte** | kept byte-for-byte |
+| dotenv / `@next/env` | **destroyed** → `$a` is read as an (empty) variable reference | kept |
+
+So `node --env-file` is *not* a suspect on its own — verified in
+`tests/admin-login-doctor.test.mjs`. Two things break a file that looks correct:
+
+1. **A duplicate key.** Every loader takes the **last** occurrence, so a correct
+   line above a stale line loses. `grep -c '^ADMIN_PASSWORD_HASH=' .env` must
+   print `1`.
+2. **An already-exported variable.** A value present in the process environment
+   is **never** replaced by the env file — and an empty string counts as present
+   (`ADMIN_PASSWORD_HASH= node --env-file=.env …` yields `""`, not the file's
+   value). This is how a PM2 `env` entry silently defeats an edit to `.env`, and
+   why the deployed template `ecosystem.learn.config.cjs` carrying
+   `"ADMIN_PASSWORD_HASH": ""` in `env` is a real hazard.
+
+### One command that reports what the process actually gets
+
+```bash
+node scripts/admin-login-doctor.mjs                       # inspects ./
+node scripts/admin-login-doctor.mjs --env-file .next/standalone/.env
+printf '%s' 'THE-PASSWORD' | node scripts/admin-login-doctor.mjs --verify-password-from-stdin
+```
+
+It prints lengths and separators only — never a hash or secret — and exits
+non-zero on: a duplicate key, a hash that does not parse, an exported variable
+shadowing the file, a missing `NEXTAUTH_SECRET`, or a password that does not
+match. Run it **on the server, in the same environment PM2 uses**, before
+regenerating anything.
+
+If it reports `interpolated` and the file has a single line, the fix is to write
+the **escaped** form (what `scripts/hash-admin-password.mjs` prints for `.env`)
+and make sure no PM2 `env` entry sets the same variable.
+
 ## If it is still not 200
 
 1. `curl -sS http://127.0.0.1:3061/api/health/diagnose | jq '.summary'` — the
