@@ -99,7 +99,7 @@ The UI renders one of: **Not configured · Setup required · Authorization pendi
 - YouTube: no upload, resumable-chunk, processing-status or thumbnail path wired to this connection model.
 - TikTok: no creator-info query gate on privacy level, no publish-status polling, no audit check.
 - Remote revocation: Google only.
-- No browser E2E: the sandbox cannot download a browser (see `ADMIN-DASHBOARD-E2E-REPORT.md`).
+- Browser E2E covers rendering and boundaries only: CI's 5 Playwright tests render the Social Accounts view and prove the API fails closed unauthenticated, but none clicks Connect, opens a popup, or completes a callback (see `ADMIN-DASHBOARD-E2E-REPORT.md`).
 
 ## 10. Verification performed in this session
 
@@ -107,7 +107,9 @@ The UI renders one of: **Not configured · Setup required · Authorization pendi
 |---|---|---|
 | Typecheck | `npx tsc --noEmit` | PASS (0 errors) |
 | Lint | `npx eslint .` | PASS (0 errors, 0 warnings) |
-| Unit/contract suite | `node scripts/run-unit-tests.mjs` | PASS — 540 tests |
+| Unit/contract suite | `node scripts/run-unit-tests.mjs` | PASS — 546 tests |
+| Migration verifier | `npm run verify:migrations` | PASS — 180 models, 2368 columns, 108 expression defaults |
+| CI (run 46665940687) | secret scan, validate, Docker smoke, Browser E2E | **all PASS** |
 | Production build | `npm run build` | PASS (standalone build + release SHA written) |
 | Route auth (live boot) | `curl` against the built server | `/api/v1/integrations/connections`, `/api/social`, `/api/social-accounts`, `POST /api/social` → **401** unauthenticated |
 | Callback error paths (live boot) | `curl` | unknown provider → `error=unknown_provider`; denied consent → `error=access_denied`; missing params → `error=missing_params`; with code+state and no datastore → **503 `datastore_unavailable`** |
