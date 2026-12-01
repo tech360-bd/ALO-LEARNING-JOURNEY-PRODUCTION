@@ -1,7 +1,7 @@
 import { NextResponse } from "next/server";
 import fs from "node:fs/promises";
 import path from "node:path";
-import { adminPasswordHashStatus, isAdminAuthenticationConfigured, isAdminOtpRequired } from "@/lib/auth-config";
+import { adminPasswordHashStatus, adminPasswordConfigured, isAdminAuthenticationConfigured, isAdminOtpRequired } from "@/lib/auth-config";
 import { mysqlConfigurationDetail, mysqlConfigurationOk } from "@/lib/health-policy.mjs";
 import { RELEASE_SHA_FILES, resolveReleaseSha } from "@/lib/health-contract.mjs";
 
@@ -208,6 +208,7 @@ export async function GET() {
 
   // --- admin auth -----------------------------------------------------------
   const hashState = adminPasswordHashStatus().state;
+  const plaintextSet = adminPasswordConfigured();
   const authOk = isAdminAuthenticationConfigured();
   findings.push({
     area: "Administrator authentication",
@@ -215,12 +216,14 @@ export async function GET() {
     critical: process.env.NODE_ENV === "production",
     detail: authOk
       ? `configured; OTP ${isAdminOtpRequired() ? "required" : "disabled"}`
-      : `not usable; passwordHash=${hashState}`,
+      : `not usable; password=${plaintextSet ? "plaintext-set" : "missing"} passwordHash=${hashState}`,
     fix: authOk
       ? undefined
-      : hashState === "interpolated"
-        ? "ADMIN_PASSWORD_HASH lost its `$` separators to dotenv interpolation. Regenerate with `node scripts/hash-admin-password.mjs` and paste the ESCAPED line (scrypt\\$…\\$…) into .env, or set the direct value in the PM2 environment."
-        : "Set NEXTAUTH_SECRET, ADMIN_EMAIL and a scrypt ADMIN_PASSWORD_HASH (node scripts/hash-admin-password.mjs). With ADMIN_OTP_REQUIRED=false no SMS provider is needed.",
+      : plaintextSet
+        ? "ADMIN_PASSWORD is set but a sibling value (NEXTAUTH_SECRET or ADMIN_EMAIL) is missing, or OTP is required without a delivery config. Add the missing values, or set ADMIN_OTP_REQUIRED=false."
+        : hashState === "interpolated"
+          ? "ADMIN_PASSWORD_HASH lost its `$` separators to dotenv interpolation. Regenerate with `node scripts/hash-admin-password.mjs` and paste the ESCAPED line (scrypt\\$…\\$…) into .env, set the direct value in the PM2 environment, or switch to the plaintext ADMIN_PASSWORD variable (simplest)."
+          : "Set NEXTAUTH_SECRET, ADMIN_EMAIL and either ADMIN_PASSWORD (plaintext, simplest — no hashing) or a scrypt ADMIN_PASSWORD_HASH (node scripts/hash-admin-password.mjs). With ADMIN_OTP_REQUIRED=false no SMS provider is needed.",
   });
 
   // --- MarketingOS secrets ---------------------------------------------------

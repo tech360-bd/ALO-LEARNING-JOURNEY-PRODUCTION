@@ -83,15 +83,17 @@ async function checkCoreConfiguration(results: Check[]) {
     mysqlConfigurationDetail(env),
   );
 
-  const { isAdminAuthenticationConfigured, adminPasswordHashStatus } = await import("@/lib/auth-config");
+  const { isAdminAuthenticationConfigured, adminPasswordHashStatus, adminPasswordConfigured } = await import("@/lib/auth-config");
   const authOk = isAdminAuthenticationConfigured();
   const hashState = adminPasswordHashStatus().state;
   const authIsCritical = process.env.NODE_ENV === "production";
   const detail = authOk
     ? "configured"
-    : hashState === "interpolated"
-      ? "ADMIN_PASSWORD_HASH is present but was rewritten by dotenv interpolation; re-add it with escaped dollars (scrypt\\$…\\$…) or set it in the PM2 environment"
-      : "not configured; production admin routes fail closed";
+    : adminPasswordConfigured()
+      ? "ADMIN_PASSWORD is set but another required value (NEXTAUTH_SECRET or ADMIN_EMAIL) is missing"
+      : hashState === "interpolated"
+        ? "ADMIN_PASSWORD_HASH is present but was rewritten by dotenv interpolation; re-add it with escaped dollars (scrypt\\$…\\$…), set it in the PM2 environment, or switch to the plaintext ADMIN_PASSWORD variable"
+        : "not configured; set ADMIN_PASSWORD (simplest) or ADMIN_PASSWORD_HASH, plus NEXTAUTH_SECRET and ADMIN_EMAIL";
   record(results, "Administrator authentication", authIsCritical, authOk, detail);
 }
 
