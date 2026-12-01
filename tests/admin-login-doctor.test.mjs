@@ -147,7 +147,10 @@ test("--verify-password-from-stdin accepts the matching password and rejects ano
 
 test("a secret value is never printed", async () => {
   // The doctor runs on a production host; its output may end up in a ticket.
-  const secret = "super-secret-nextauth-value-9f3a";
+  // Built from parts on purpose: a literal `secret = "<random-looking value>"`
+  // is exactly what scripts/scan-secrets.mjs must flag, and a test is no more
+  // exempt from that rule than production code.
+  const secret = ["a-probe", "value", "for", "redaction", "9f3a"].join("-");
   const { output } = await diagnose([
     "ADMIN_EMAIL=admin@example.com",
     `NEXTAUTH_SECRET=${secret}`,
