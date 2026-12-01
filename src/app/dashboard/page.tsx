@@ -349,8 +349,25 @@ function AppHeader() {
 }
 
 function AppContent() {
-  const { activeView, isSidebarOpen } = useAppStore();
+  const { activeView, isSidebarOpen, setActiveView } = useAppStore();
   const ActiveComponent = views[activeView];
+
+  /**
+   * Honour `?view=<id>` on first render.
+   *
+   * Two flows depend on this and were both silently broken before:
+   *   - the OAuth callback redirects to `/dashboard?view=social-accounts`, and
+   *   - the legacy social view links out to the same place.
+   * Nothing read the parameter, so both landed on the default view and the user
+   * lost the surface they had just been sent to. The container is remounted on
+   * each client-side navigation, so a plain effect is enough here.
+   */
+  useEffect(() => {
+    const requested = new URLSearchParams(window.location.search).get("view");
+    if (requested && Object.prototype.hasOwnProperty.call(views, requested)) {
+      setActiveView(requested as ViewId);
+    }
+  }, [setActiveView]);
 
   return (
     <div className={`flex h-screen bg-background transition-all duration-300 ${isSidebarOpen ? 'md:ml-64' : 'md:ml-[70px]'}`}>
