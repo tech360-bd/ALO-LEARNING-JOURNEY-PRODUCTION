@@ -123,3 +123,30 @@ test("a blocked popup keeps the operator on the dashboard and says so", () => {
     "the blocked-popup path must explain itself",
   );
 });
+
+test("the social view does not claim OAuth for platforms that cannot do it", () => {
+  // The header used to render a fixed "OAuth + PKCE" badge across all 11
+  // platforms, and the per-card button says "No OAuth available" for the rest.
+  // Those two statements contradicted each other on the same screen.
+  assert.doesNotMatch(
+    legacySocialView,
+    /<ShieldCheck className="h-3 w-3 mr-1" \/> OAuth \+ PKCE/,
+    "the header must derive the count instead of hardcoding the claim",
+  );
+  assert.match(legacySocialView, /list\.filter\(\(p\) => p\.oauth_supported\)\.length/);
+  assert.match(legacySocialView, /oauthSupported\} of \$\{list\.length\} support OAuth/);
+});
+
+test("the social view never invents a provider status it cannot receive", () => {
+  // /api/social emits `integration.status` or the literal "not_connected".
+  // A branch on any other value is dead code that would mislead an operator.
+  assert.doesNotMatch(legacySocialView, /p\.provider_status === "not_configured"/);
+});
+
+test("the social view reports how many OAuth platforms still need work", () => {
+  assert.match(
+    legacySocialView,
+    /list\.filter\(\(p\) => p\.oauth_supported && !p\.provider_verified\)\.length/,
+  );
+  assert.match(legacySocialView, /are not provider-verified yet/);
+});
