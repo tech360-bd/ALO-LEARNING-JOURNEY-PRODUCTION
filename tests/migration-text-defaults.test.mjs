@@ -92,3 +92,19 @@ test("MarketplaceConnection.retryConfig exists and is parenthesised", () => {
   const sql = readFileSync(file, "utf8");
   assert.match(sql, /`retryConfig`\s+TEXT\s+NOT NULL\s+DEFAULT\s+\('\{\}'\)/);
 });
+
+test("EXPECTED_MIGRATIONS matches the migration directories on disk", async () => {
+  // CI's isolated-MySQL check compares applied rows against this list. Two
+  // migrations were added without updating it, so every run failed on the
+  // count while the schema itself applied cleanly.
+  const { EXPECTED_MIGRATIONS } = await import("../scripts/verify-prisma-history.mjs");
+  const onDisk = readdirSync(migrationsDir)
+    .filter((entry) => statSync(path.join(migrationsDir, entry)).isDirectory())
+    .sort();
+
+  assert.deepEqual(
+    [...EXPECTED_MIGRATIONS].sort(),
+    onDisk,
+    "scripts/verify-prisma-history.mjs EXPECTED_MIGRATIONS is out of sync with prisma/migrations/",
+  );
+});
