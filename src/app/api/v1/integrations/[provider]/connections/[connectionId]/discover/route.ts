@@ -48,8 +48,19 @@ export async function POST(
     include: { secrets: true },
   });
   if (!integration) return notFound('integration not found');
-  if (integration.status !== 'connected') {
-    return badRequest(`integration is ${integration.status}; complete OAuth or submit credentials first`);
+  // Discovery is exactly how a freshly-authorized (action_required) connection
+  // learns which pages/channels/boards the administrator controls. It needs a
+  // stored credential, not a pre-existing `connected` verdict — but a revoked or
+  // expired connection must not be probed.
+  const hasCredential = integration.secrets.some((secret) => secret.kind === 'access_token');
+  if (!hasCredential && integration.authMethod === 'oauth') {
+    return badRequest('no stored credential; complete OAuth authorization or submit credentials first');
+  }
+  if (integration.status === 'revoked') {
+    return badRequest('integration is revoked; re-authorize before discovering resources');
+  }
+  if (integration.status === 'expired') {
+    return badRequest('integration credential is expired; refresh or re-authorize before discovering resources');
   }
 
   const provider = getProvider(integration.provider);
@@ -339,20 +350,42 @@ async function discoverMeta(accessToken: string | null) {
 
 async function discoverLinkedin(accessToken: string | null) {
   if (!accessToken) return { error: 'no access token' };
+  // The former `q=organizationRoleAssignments` query is not a valid LinkedIn
+  // API parameter and always failed. Org discovery goes through
+  // organizationalEntityAcls filtered by the authenticated member, which is the
+  // documented way for the Community Management API to list administered pages.
   const res = await requestProviderJson(
-    'https://api.linkedin.com/v2/organizations?q=organizationRoleAssignments&role=ADMINISTRATOR&state=ACTIVE',
-    { headers: { Authorization: `Bearer ${accessToken}`, Accept: 'application/json' }, timeoutMs: 12_000 }
+    'https://api.linkedin.com/v2/organizationalEntityAcls?q=roleAssignee&role=ADMINISTRATOR&state=APPROVED&count=100',
+    {
+      headers: {
+        Authorization: `Bearer ${accessToken}`,
+        Accept: 'application/json',
+        'X-Restli-Protocol-Version': '2.0.0',
+        'LinkedIn-Version': '202405',
+      },
+      timeoutMs: 12_000,
+    }
   );
   if (res.status < 200 || res.status >= 300) return { error: `linkedin HTTP ${res.status}` };
   const data = (res.data ?? {}) as Record<string, any>;
-  return {
-    linkedin_organizations: (Array.isArray(data.elements) ? data.elements : []).map((o: any) => ({
-      id: o.id || o['organization~']?.id,
-      name: o['organization~']?.localizedName || o['organization~']?.name?.localized?.en_US,
-      type: 'linkedin_page',
-      permission: 'ADMINISTRATOR',
-    })),
-  };
+  const entries = Array.isArray(data.elements) ? (data.elements as Array<Record<string, any>>) : [];
+  const organizations = entries
+    .map((entry) => {
+      const urn = String(entry.organizationalTarget ?? entry['organizationalTarget~'] ?? '');
+      const id = urn.includes(':') ? urn.slice(urn.lastIndexOf(':') + 1) : urn;
+      if (!id) return null;
+      return {
+        id,
+        name: entry.name || entry.localizedName || urn,
+        type: 'linkedin_page',
+        // ACLs are the authority: this entry exists because this member holds
+        // ADMINISTRATOR on the organization.
+        permission: typeof entry.role === 'string' ? entry.role : 'ADMINISTRATOR',
+        metadata: { urn },
+      };
+    })
+    .filter(Boolean);
+  return { linkedin_organizations: organizations };
 }
 
 async function discoverX(accessToken: string | null) {

@@ -22,17 +22,38 @@
  *   - The OAuthState row is consumed on first callback — replay fails.
  *   - 10-minute TTL means abandoned flows auto-expire.
  */
-import { NextRequest } from 'next/server';
+import { NextRequest, NextResponse } from 'next/server';
 import { db } from '@/lib/db';
 import { getSessionContext, unauthorized, badRequest, notFound, notConfigured, ok } from '@/lib/v1-middleware';
 import { getProvider, resolveOAuthClientId, getCallbackUrl } from '@/lib/providers';
 import { generateCodeVerifier, computeCodeChallenge, generateStateToken } from '@/lib/pkce';
+import { isEngineOrConnectionError } from '@/lib/db-fallback-policy.mjs';
 
 export const dynamic = 'force-dynamic';
 
 const TTL_MINUTES = 10;
 
 export async function POST(request: NextRequest, { params }: { params: Promise<{ provider: string }> }) {
+  try {
+    return await startAuthorization(request, params);
+  } catch (error) {
+    // Never hand the browser a provider URL for a state row that was not
+    // persisted — the callback could then never validate it.
+    if (isEngineOrConnectionError(error)) {
+      console.error('[integrations:authorize] datastore unavailable; refusing to start OAuth');
+      return NextResponse.json(
+        {
+          error: 'datastore_unavailable',
+          hint: 'OAuth cannot start because the application database is unreachable, so the authorization state could not be stored.',
+        },
+        { status: 503, headers: { 'Cache-Control': 'no-store' } },
+      );
+    }
+    throw error;
+  }
+}
+
+async function startAuthorization(request: NextRequest, params: Promise<{ provider: string }>): Promise<NextResponse> {
   const ctx = await getSessionContext(request);
   if (!('authenticated' in ctx && ctx.authenticated)) return unauthorized();
 
@@ -59,6 +80,15 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
   const codeChallenge = provider.supportsPkce ? computeCodeChallenge(codeVerifier) : '';
   const stateToken = generateStateToken();
   const callbackUrl = getCallbackUrl(providerSlug);
+  let callbackOrigin: URL;
+  try {
+    callbackOrigin = new URL(callbackUrl);
+  } catch {
+    return notConfigured('oauth_redirect_uri', 'set NEXT_PUBLIC_SITE_URL to the externally reachable application origin before starting OAuth');
+  }
+  if (process.env.NODE_ENV === 'production' && callbackOrigin.protocol !== 'https:') {
+    return notConfigured('oauth_redirect_uri', 'OAuth callbacks require an HTTPS NEXT_PUBLIC_SITE_URL in production');
+  }
   const expiresAt = new Date(Date.now() + TTL_MINUTES * 60 * 1000);
 
   // Persist OAuthState (single-use)
@@ -77,7 +107,7 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
 
   // Build the provider's authorize URL
   const authorizeUrl = new URL(provider.authorizeUrl!);
-  authorizeUrl.searchParams.set('client_id', clientId);
+  authorizeUrl.searchParams.set(providerSlug === 'tiktok' ? 'client_key' : 'client_id', clientId);
   authorizeUrl.searchParams.set('redirect_uri', callbackUrl);
   authorizeUrl.searchParams.set('response_type', 'code');
   authorizeUrl.searchParams.set('state', stateToken);
@@ -97,13 +127,13 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
   // Create a pending Integration row so the agent can poll its status
   await db.integration.upsert({
     where: { companyId_provider: { companyId: ctx.companyId, provider: providerSlug } },
-    update: { status: 'pending', currentStateId: oauthState.id, updatedBy: ctx.userId },
+    update: { status: 'pending', currentStateId: oauthState.id, grantedScopes: '[]', selectedResources: '[]', updatedBy: ctx.userId },
     create: {
       companyId: ctx.companyId,
       provider: providerSlug,
       authMethod: 'oauth',
       status: 'pending',
-      grantedScopes: JSON.stringify(provider.scopes),
+      grantedScopes: '[]',
       selectedResources: '[]',
       currentStateId: oauthState.id,
       createdBy: ctx.userId,

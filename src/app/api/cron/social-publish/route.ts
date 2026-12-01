@@ -33,7 +33,16 @@ export async function GET(request: NextRequest) {
   }
 
   if (!isPostizConfigured()) {
-    return NextResponse.json({ ok: true, simulated: true, processed: 0, message: 'Postiz not configured — no posts were sent.' });
+    // `simulated: true` here reads like "a simulated post was made". Nothing is
+    // sent, so say exactly that instead of implying provider activity.
+    return NextResponse.json({
+      ok: true,
+      processed: 0,
+      published: 0,
+      publishedExternally: false,
+      providerStatus: 'not_configured',
+      message: 'Postiz is not configured: no provider was contacted and no post was published.',
+    });
   }
 
   const now = new Date();

@@ -850,7 +850,8 @@ export async function buildAudienceRetentionIntelligence() {
     }),
   ]);
 
-  const projectMap = new Map(projects.map((p) => [p.id, p]));
+  type ProjectFacts = { id: string; title?: string | null; category?: string | null; format?: string | null; language?: string | null };
+  const projectMap = new Map<string, ProjectFacts>((projects as unknown as ProjectFacts[]).map((p) => [p.id, p]));
   const platforms = ["youtube", "facebook", "tiktok"] as const;
 
   const platformSummary = platforms.map((platform) => {

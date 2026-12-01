@@ -28,6 +28,7 @@ import { getSessionContext, unauthorized, notFound, ok } from '@/lib/v1-middlewa
 import { getProvider } from '@/lib/providers';
 import { decryptSecret } from '@/lib/vault';
 import { requestProviderJson, validateShopifyShopDomain } from '@/lib/provider-http';
+import { missingCoreScopes } from '@/lib/social/scope-verification';
 
 export const dynamic = 'force-dynamic';
 
@@ -50,7 +51,7 @@ export async function POST(
 
   const grantedScopes = JSON.parse(integration.grantedScopes || '[]') as string[];
   const requiredScopes = provider.scopes;
-  const missingScopes = requiredScopes.filter((s) => !grantedScopes.includes(s));
+  const missingScopes = missingCoreScopes(integration.provider, grantedScopes);
 
   // Probe the provider API to confirm the credential actually works
   let credentialStatus: 'valid' | 'expired' | 'revoked' | 'unavailable' = 'valid';
@@ -81,6 +82,20 @@ export async function POST(
       status: connectionStatus === 'connected' ? 'valid' : 'action_required',
     }));
 
+  // A live credential is necessary but not sufficient. The connection only
+  // becomes `connected` once the provider answers, the required permissions are
+  // actually granted, and the administrator has selected a resource that this
+  // same call could see. Otherwise it stays action_required with a reason.
+  const selected = integration.resources.filter((r) => r.selected);
+  const selectionBlockers: string[] = [];
+  if (missingScopes.length > 0) selectionBlockers.push('missing_core_scopes');
+  if (selected.length === 0) {
+    selectionBlockers.push(integration.resources.length === 0 ? 'resources_not_discovered' : 'no_resource_selected');
+  }
+  if (connectionStatus === 'connected' && selectionBlockers.length > 0) {
+    connectionStatus = 'action_required';
+  }
+
   // Update Integration row with validation result
   await db.integration.update({
     where: { id: integration.id },
@@ -106,11 +121,15 @@ export async function POST(
     provider: integration.provider,
     connection_status: connectionStatus,
     credential_status: credentialStatus,
+    verified: connectionStatus === 'connected' && selectionBlockers.length === 0,
+    blockers: selectionBlockers,
     required_scopes: requiredScopes,
+    core_scopes: missingCoreScopes(integration.provider, []),
     granted_scopes: grantedScopes,
     missing_scopes: missingScopes,
     expires_at: integration.tokenExpiresAt?.toISOString() || null,
     refresh_supported: integration.refreshSupported,
+    selected_resources: selected.map((r) => ({ type: r.type, id: r.resourceId, name: r.name })),
     resources: resourceStatuses,
   });
 }

@@ -68,13 +68,13 @@ function extractBlockAfterKey(text, keyRegex) {
 // added have no column default on `TEXT NOT NULL` columns. Prisma omits a
 // field the caller does not supply, causing MySQL error 1364 / P2011 ("Null
 // constraint violation"). Every `.create`, `.createMany`, and `.upsert`
-// (`create:`) across all 48 models with `dbgenerated` `TEXT NOT NULL` columns
+// (`create:`) across all 52 models with `dbgenerated` `TEXT NOT NULL` columns
 // must explicitly supply those fields.
 test("every Prisma insert across src/** supplies all dbgenerated TEXT NOT NULL columns", () => {
   const schema = readFileSync(path.join(root, "prisma/schema.prisma"), "utf8");
   const models = parseRequiredDbgeneratedFields(schema);
   const modelEntries = Object.entries(models).filter(([, fields]) => fields.length > 0);
-  assert.equal(modelEntries.length, 48, "expected 48 models with dbgenerated NOT NULL columns");
+  assert.equal(modelEntries.length, 52, "expected 52 models with dbgenerated NOT NULL columns");
 
   const missing = [];
 
@@ -105,6 +105,13 @@ test("every Prisma insert across src/** supplies all dbgenerated TEXT NOT NULL c
             const ident = checkBlock.slice("__IDENT__:".length);
             const declIdx = source.lastIndexOf(`const ${ident}`, idx);
             checkBlock = declIdx === -1 ? "" : source.slice(declIdx, idx);
+          }
+
+          // A spread (`...data`) is a real include, not an omission: fold the
+          // declaration of every spread identifier into the block under test.
+          for (const spread of new Set([...checkBlock.matchAll(/\.\.\.([A-Za-z_$][A-Za-z0-9_$]*)/g)].map((m) => m[1]))) {
+            const declIdx = source.lastIndexOf(`const ${spread}`, idx);
+            if (declIdx !== -1) checkBlock += "\n" + source.slice(declIdx, idx);
           }
 
           const lineNo = source.slice(0, idx).split("\n").length;

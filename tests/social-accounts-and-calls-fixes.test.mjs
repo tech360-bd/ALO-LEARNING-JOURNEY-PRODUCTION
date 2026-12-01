@@ -9,20 +9,24 @@ function read(rel) {
   return fs.readFileSync(path.join(ROOT, rel), "utf8");
 }
 
-test("social-accounts route uses AES-256-GCM vault encryption and redacts tokens on GET/POST", () => {
+test("legacy social account endpoint refuses unverified user-supplied tokens", () => {
   const src = read("src/app/api/social-accounts/route.ts");
-  assert.match(src, /import\s+\{\s*encryptSecret\s*\}\s+from\s+["']@\/lib\/vault["']/);
-  assert.doesNotMatch(src, /\bbtoa\(/, "must not use reversible base64 btoa() for access tokens");
-  assert.match(src, /tokenConfigured:\s*Boolean\(account\.accessToken\)/);
+  assert.match(src, /oauth_required/);
+  assert.match(src, /status:\s*410/);
+  assert.doesNotMatch(src, /db\.socialAccount\.create/);
   assert.doesNotMatch(src, /accessToken:\s*account\.accessToken/, "must never serialize raw accessToken to clients");
-  assert.match(src, /db\.socialAccount\.findFirst\(\{\s*where:\s*\{\s*id,\s*companyId:\s*payload\.companyId\s*\}/s);
+  assert.match(src, /companyId:\s*payload\.companyId/);
 });
 
-test("social-accounts view validates/connects via API without fake 2500ms setTimeout simulation", () => {
+test("Social Accounts opens canonical OAuth popup before fetch and never stores user-entered tokens", () => {
   const src = read("src/components/views/social-accounts-view.tsx");
   assert.doesNotMatch(src, /simulateConnectionTest/);
   assert.doesNotMatch(src, /setTimeout\(\s*\(r\)\s*=>\s*setTimeout|setTimeout\(r,\s*2500\)/);
-  assert.match(src, /connectMutation\.mutateAsync/);
+  assert.match(src, /window\.open\(\"about:blank\"/);
+  assert.match(src, /api\/v1\/integrations\/\$\{[^}]+\}\/authorize/);
+  assert.match(src, /event\.data\?\.state_id !== stateId/);
+  // The canonical ledger, not the legacy SocialAccount table, drives the UI.
+  assert.match(src, /api\/v1\/integrations\/connections/);
 });
 
 test("billing view wires PlanDialog to POST /api/v1/billing/subscribe instead of placeholder toast", () => {

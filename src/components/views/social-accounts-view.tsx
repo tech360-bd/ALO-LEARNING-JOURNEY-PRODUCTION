@@ -1,7 +1,23 @@
 "use client";
 
-import { useState, useMemo } from "react";
-import { useApiQuery, useApiMutation } from "@/hooks/use-api-query";
+/**
+ * Social Accounts — canonical OAuth connection surface.
+ *
+ * Every card here is driven by GET /api/v1/integrations/connections, which
+ * reports what the provider confirmed (not what the UI hoped). A platform is
+ * only shown as "Connected & verified" when the provider answered, the required
+ * permissions are actually granted, and an administrator selected a resource
+ * that discovery could see.
+ *
+ * Sequence for a new connection:
+ *   1. Connect  → popup opens synchronously, then POST …/authorize
+ *   2. Callback → provider-hosted consent; tokens are exchanged server-side
+ *   3. Discover → POST …/discover (real provider API call)
+ *   4. Select   → POST …/resources (explicit confirmation, never auto-selected)
+ *   5. Verify   → POST …/validate (provider probe + scope + resource checks)
+ */
+
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   Card,
   CardContent,
@@ -10,1011 +26,779 @@ import {
   CardTitle,
 } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
-import { Input } from "@/components/ui/input";
-import { Label } from "@/components/ui/label";
 import { Badge } from "@/components/ui/badge";
 import { Skeleton } from "@/components/ui/skeleton";
 import {
   Dialog,
   DialogContent,
   DialogDescription,
+  DialogFooter,
   DialogHeader,
   DialogTitle,
-  DialogFooter,
 } from "@/components/ui/dialog";
-import { ScrollArea, ScrollBar } from "@/components/ui/scroll-area";
 import { Separator } from "@/components/ui/separator";
 import {
-  Plus,
   Loader2,
   Unplug,
   Shield,
   Check,
   X as XIcon,
-  ChevronRight,
-  ChevronLeft,
   Globe,
   RefreshCw,
   KeyRound,
-  Zap,
   Lock,
   ExternalLink,
   AlertTriangle,
   CircleDot,
+  ListChecks,
+  ShieldAlert,
+  ShieldCheck,
 } from "lucide-react";
-import { motion, AnimatePresence } from "framer-motion";
 import { toast } from "sonner";
 
 // ─── Types ─────────────────────────────────────────────────────────────────────
 
-interface SocialAccount {
+interface ConnectionResource {
   id: string;
-  platform: string;
-  accountName: string;
-  accountHandle: string | null;
+  type: string;
+  resource_id: string;
+  name: string | null;
+  permission: string | null;
+  selected: boolean;
   status: string;
-  lastSyncedAt: string | null;
-  connectedAt: string;
 }
 
-interface PlatformRequirement {
-  oauthUrl?: string;
-  scopes: string[];
-  needsBusinessVerification: boolean;
-  setupGuide: string[];
+interface ProviderEntry {
+  slug: string;
+  label: string;
+  category: string;
+  authMethod: string;
+  docsUrl: string;
+  requested_scopes: string[];
+  client_id_configured: boolean;
+  client_secret_configured: boolean;
+  configured: boolean;
 }
 
-interface SocialAccountsResponse {
-  accounts: SocialAccount[];
-  platforms: string[];
-  connectedPlatforms: string[];
-  missingPlatforms: string[];
-  requirements: Record<string, PlatformRequirement>;
+interface Connection {
+  connection_id: string;
+  provider: string;
+  provider_label: string;
+  auth_method: string;
+  status: string;
+  verified: boolean;
+  blockers: string[];
+  granted_scopes: string[];
+  missing_core_scopes: string[];
+  requested_scopes: string[];
+  token_expires_at: string | null;
+  refresh_supported: boolean;
+  last_validated_at: string | null;
+  updated_at: string;
+  credential_mask: Record<string, string>;
+  resources: ConnectionResource[];
+  selected_resource_count: number;
 }
 
-// ─── Platform Config ───────────────────────────────────────────────────────────
+interface ConnectionsResponse {
+  providers: ProviderEntry[];
+  connections: Connection[];
+  summary: { total: number; verified: number; action_required: number; revoked: number };
+}
 
-const PLATFORM_COLORS: Record<string, string> = {
-  Facebook: "#1877F2",
-  Instagram: "#E4405F",
-  LinkedIn: "#0A66C2",
-  X: "#000000",
-  YouTube: "#FF0000",
-  TikTok: "#010101",
-  Pinterest: "#E60023",
-  Telegram: "#26A5E4",
+// ─── Presentation helpers ──────────────────────────────────────────────────────
+
+const PROVIDER_COLORS: Record<string, string> = {
+  google: "#4285F4",
+  youtube: "#FF0000",
+  meta: "#1877F2",
+  linkedin: "#0A66C2",
+  x: "#111111",
+  tiktok: "#010101",
+  pinterest: "#E60023",
+  hubspot: "#FF7A59",
+  stripe: "#635BFF",
+  shopify: "#95BF47",
 };
 
-const PLATFORM_LIGHT_COLORS: Record<string, string> = {
-  Facebook: "#E8F0FE",
-  Instagram: "#FDE8ED",
-  LinkedIn: "#E3EFF8",
-  X: "#F3F3F3",
-  YouTube: "#FEE8E8",
-  TikTok: "#E8E8E8",
-  Pinterest: "#FDE3E3",
-  Telegram: "#E3F2FB",
+const PROVIDER_INITIALS: Record<string, string> = {
+  google: "G",
+  youtube: "YT",
+  meta: "M",
+  linkedin: "in",
+  x: "X",
+  tiktok: "TK",
+  pinterest: "P",
+  hubspot: "H",
+  stripe: "S",
+  shopify: "SH",
 };
 
-const PLATFORM_INITIALS: Record<string, string> = {
-  Facebook: "f",
-  Instagram: "ig",
-  LinkedIn: "in",
-  X: "X",
-  YouTube: "YT",
-  TikTok: "TK",
-  Pinterest: "P",
-  Telegram: "TG",
+const BLOCKER_COPY: Record<string, string> = {
+  authorization_pending: "Authorization is still in progress.",
+  provider_verification_required: "The provider has not confirmed the account, permissions, and resource yet.",
+  token_expired: "The access token expired. Refresh or re-authorize.",
+  authorization_revoked: "Authorization was revoked. Reconnect to restore access.",
+  connection_error: "The last provider call failed. Check the details and retry.",
+  no_stored_credential: "No credential is stored for this connection.",
+  missing_core_scopes: "The provider did not grant the permissions required to publish.",
+  no_resource_selected: "No page, channel, or board has been selected.",
+  resources_not_discovered: "Run discovery to list the resources this account can access.",
 };
 
-const CATEGORY_LABELS: Record<string, { label: string; color: string }> = {
-  technical: { label: "Technical", color: "bg-blue-500" },
-  research: { label: "Research", color: "bg-purple-500" },
-  onpage: { label: "On-Page", color: "bg-orange-500" },
-  content: { label: "Content", color: "bg-emerald-500" },
-  offpage: { label: "Off-Page", color: "bg-rose-500" },
+type StatusTone = "verified" | "action" | "problem" | "pending" | "unconfigured";
+
+function statusPresentation(connection: Connection | null, provider: ProviderEntry | undefined): {
+  tone: StatusTone;
+  label: string;
+  detail: string;
+} {
+  if (!connection) {
+    if (!provider) return { tone: "unconfigured", label: "Not available", detail: "No provider definition." };
+    if (!provider.configured) {
+      return {
+        tone: "unconfigured",
+        label: "Not configured",
+        detail: "OAuth client credentials are missing on the server.",
+      };
+    }
+    return { tone: "action", label: "Setup required", detail: "Not connected yet." };
+  }
+  if (connection.verified) {
+    return {
+      tone: "verified",
+      label: "Connected · verified",
+      detail: `${connection.selected_resource_count} resource(s) selected`,
+    };
+  }
+  if (connection.status === "pending") {
+    return { tone: "pending", label: "Authorization pending", detail: "Waiting for the provider to return." };
+  }
+  if (connection.status === "revoked") {
+    return { tone: "problem", label: "Revoked", detail: "Access was revoked. Reconnect to restore it." };
+  }
+  if (connection.status === "expired") {
+    return { tone: "problem", label: "Token expired", detail: "Refresh or re-authorize this connection." };
+  }
+  if (connection.status === "error" || connection.status === "unavailable") {
+    return { tone: "problem", label: "Error", detail: "The last provider check failed." };
+  }
+  if (connection.missing_core_scopes.length > 0) {
+    return {
+      tone: "action",
+      label: "Connected · missing permissions",
+      detail: `${connection.missing_core_scopes.length} required permission(s) not granted`,
+    };
+  }
+  return {
+    tone: "action",
+    label: "Action required",
+    detail: connection.blockers.map((b) => BLOCKER_COPY[b] ?? b).join(" "),
+  };
+}
+
+const TONE_CLASSES: Record<StatusTone, string> = {
+  verified: "bg-emerald-100 text-emerald-700 dark:bg-emerald-900/40 dark:text-emerald-300",
+  action: "bg-amber-100 text-amber-700 dark:bg-amber-900/40 dark:text-amber-300",
+  problem: "bg-rose-100 text-rose-700 dark:bg-rose-900/40 dark:text-rose-300",
+  pending: "bg-sky-100 text-sky-700 dark:bg-sky-900/40 dark:text-sky-300",
+  unconfigured: "bg-muted text-muted-foreground",
 };
 
-// ─── Platform Icon Component ───────────────────────────────────────────────────
-
-function PlatformIcon({
-  platform,
-  size = "md",
-}: {
-  platform: string;
-  size?: "sm" | "md" | "lg";
-}) {
-  const sizeClasses = { sm: "h-6 w-6 text-[10px]", md: "h-10 w-10 text-sm", lg: "h-14 w-14 text-lg" };
-  const bg = PLATFORM_COLORS[platform] || "#6B7280";
-  const initial = PLATFORM_INITIALS[platform] || platform.charAt(0).toUpperCase();
-
+function ProviderIcon({ slug, size = "md" }: { slug: string; size?: "sm" | "md" | "lg" }) {
+  const sizeClasses = size === "sm" ? "h-6 w-6 text-[10px]" : size === "lg" ? "h-12 w-12 text-base" : "h-10 w-10 text-sm";
   return (
     <div
-      className={`${sizeClasses[size]} rounded-lg flex items-center justify-center font-bold text-white shadow-sm`}
-      style={{ backgroundColor: bg }}
+      className={`${sizeClasses} rounded-lg flex items-center justify-center font-bold text-white shadow-sm shrink-0`}
+      style={{ backgroundColor: PROVIDER_COLORS[slug] || "#6B7280" }}
+      aria-hidden
     >
-      {initial}
+      {PROVIDER_INITIALS[slug] || slug.charAt(0).toUpperCase()}
     </div>
   );
 }
 
-// ─── Connection Wizard Steps ───────────────────────────────────────────────────
-
-const WIZARD_STEPS = [
-  { title: "Select Platform", icon: Globe },
-  { title: "Connection Method", icon: KeyRound },
-  { title: "Requirements Check", icon: Shield },
-  { title: "Setup Instructions", icon: AlertTriangle },
-  { title: "Token Setup", icon: Lock },
-  { title: "Test Connection", icon: Zap },
-];
-
-// ─── Requirements Checklist ────────────────────────────────────────────────────
-
-interface RequirementItem {
-  label: string;
-  met: boolean;
+async function requestJson<T>(path: string, init?: RequestInit): Promise<T> {
+  const token = typeof window === "undefined" ? null : window.localStorage.getItem("mos_token");
+  const response = await fetch(path, {
+    ...init,
+    credentials: "same-origin",
+    headers: {
+      "Content-Type": "application/json",
+      ...(token ? { Authorization: `Bearer ${token}` } : {}),
+      ...(init?.headers as Record<string, string> | undefined),
+    },
+  });
+  const body = await response.json().catch(() => null);
+  if (!response.ok) {
+    const message =
+      (body && typeof body === "object" && (body.message || body.error || body.hint)) || `HTTP ${response.status}`;
+    throw new Error(String(message));
+  }
+  // Unwrap the { ok, data } envelope produced by the v1 helpers.
+  if (body && typeof body === "object" && "data" in body) return (body as { data: T }).data;
+  return body as T;
 }
 
-function getRequirementItems(
-  platform: string,
-  requirements: PlatformRequirement | undefined,
-  method: "oauth" | "api"
-): RequirementItem[] {
-  if (!requirements) {
-    return [
-      { label: "API Key", met: false },
-      { label: "Client ID", met: false },
-      { label: "Client Secret", met: false },
-      { label: "Scopes", met: false },
-      { label: "Webhook URL", met: false },
-      { label: "Business Verification", met: false },
-    ];
-  }
-
-  const items: RequirementItem[] = [];
-
-  if (method === "api") {
-    items.push({ label: "API Key", met: false });
-    items.push({ label: "Client ID", met: false });
-    items.push({ label: "Client Secret", met: false });
-  } else {
-    items.push({ label: "OAuth Token", met: false });
-    items.push({ label: "Client ID", met: false });
-    items.push({ label: "Client Secret", met: false });
-  }
-
-  items.push({
-    label: "Scopes",
-    met: requirements.scopes.length > 0,
-  });
-  items.push({
-    label: "Webhook URL",
-    met: platform === "Telegram",
-  });
-  items.push({
-    label: "Business Verification",
-    met: !requirements.needsBusinessVerification,
-  });
-
-  return items;
-}
-
-// ─── Main Component ────────────────────────────────────────────────────────────
+// ─── Main component ────────────────────────────────────────────────────────────
 
 export function SocialAccountsView() {
-  // Data
-  const { data, isLoading, refetch } = useApiQuery<SocialAccountsResponse>("/api/social-accounts");
+  const [data, setData] = useState<ConnectionsResponse | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const [busy, setBusy] = useState<string | null>(null);
 
-  // Wizard state
-  const [wizardOpen, setWizardOpen] = useState(false);
-  const [wizardStep, setWizardStep] = useState(0);
-  const [selectedPlatform, setSelectedPlatform] = useState<string | null>(null);
-  const [connectionMethod, setConnectionMethod] = useState<"oauth" | "api">("oauth");
-  const [accountName, setAccountName] = useState("");
-  const [accountHandle, setAccountHandle] = useState("");
-  const [accessToken, setAccessToken] = useState("");
-  const [testing, setTesting] = useState(false);
-  const [connectSuccess, setConnectSuccess] = useState(false);
+  const [dialogOpen, setDialogOpen] = useState(false);
+  const [selectedProvider, setSelectedProvider] = useState<ProviderEntry | null>(null);
+  const [pendingMessage, setPendingMessage] = useState<string | null>(null);
+  const [resourceDialog, setResourceDialog] = useState<Connection | null>(null);
+  const [resourceSelection, setResourceSelection] = useState<Set<string>>(new Set());
+  const [connectionMethod] = useState<"oauth">("oauth");
 
-  // Mutations
-  const connectMutation = useApiMutation<any>({
-    method: "POST",
-    path: "/api/social-accounts",
-    onSuccess: () => {
-      toast.success("Account connected successfully!");
-      refetch();
-    },
-    onError: (err) => toast.error(err),
-  });
+  const pollRef = useRef<number | null>(null);
 
-  const disconnectMutation = useApiMutation<any>({
-    method: "DELETE",
-    path: "/api/social-accounts",
-    onSuccess: () => {
-      toast.success("Account disconnected");
-      refetch();
-    },
-    onError: (err) => toast.error(err),
-  });
-
-  const resetWizard = () => {
-    setWizardStep(0);
-    setSelectedPlatform(null);
-    setConnectionMethod("oauth");
-    setAccountName("");
-    setAccountHandle("");
-    setAccessToken("");
-    setTesting(false);
-    setConnectSuccess(false);
-    setWizardOpen(false);
-  };
-
-  const openWizard = () => {
-    resetWizard();
-    setWizardOpen(true);
-  };
-
-  const handlePlatformSelect = (platform: string) => {
-    setSelectedPlatform(platform);
-    setAccountName(`My ${platform}`);
-    setWizardStep(1);
-  };
-
-  const handleTestMethod = (method: "oauth" | "api") => {
-    setConnectionMethod(method);
-    setWizardStep(2);
-  };
-
-  const handleConnect = async () => {
-    if (!selectedPlatform || !accessToken.trim()) return;
-    setWizardStep(5);
-    setTesting(true);
-    setConnectSuccess(false);
+  const load = useCallback(async () => {
     try {
-      await connectMutation.mutateAsync({
-        platform: selectedPlatform,
-        accountName: accountName.trim() || `My ${selectedPlatform}`,
-        accountHandle: accountHandle.trim() || undefined,
-        accessToken: accessToken.trim(),
-        scopes:
-          data?.requirements?.[selectedPlatform]?.scopes || [],
-      });
-      setConnectSuccess(true);
-    } catch {
-      setConnectSuccess(false);
-      setWizardStep(4);
+      setLoadError(null);
+      const payload = await requestJson<ConnectionsResponse>("/api/v1/integrations/connections");
+      setData(payload);
+    } catch (error) {
+      setLoadError(error instanceof Error ? error.message : "Could not load connections.");
     } finally {
-      setTesting(false);
+      setLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    void load();
+    return () => {
+      if (pollRef.current) window.clearInterval(pollRef.current);
+    };
+  }, [load]);
+
+  const connectionsByProvider = useMemo(() => {
+    const map = new Map<string, Connection>();
+    for (const connection of data?.connections ?? []) map.set(connection.provider, connection);
+    return map;
+  }, [data?.connections]);
+
+  const providers = data?.providers ?? [];
+
+  const refreshUntilSettled = useCallback(
+    (providerSlug: string, stateId: string) => {
+      if (pollRef.current) window.clearInterval(pollRef.current);
+      const started = Date.now();
+      pollRef.current = window.setInterval(async () => {
+        try {
+          const payload = await requestJson<ConnectionsResponse>("/api/v1/integrations/connections");
+          setData(payload);
+          const connection = payload.connections.find((c) => c.provider === providerSlug);
+          if (connection && connection.status !== "pending" && connection.status !== undefined) {
+            if (pollRef.current) window.clearInterval(pollRef.current);
+            pollRef.current = null;
+          }
+        } catch {
+          // Keep the last good snapshot; the caller surfaces the real error.
+        }
+        if (Date.now() - started > 120_000 && pollRef.current) {
+          window.clearInterval(pollRef.current);
+          pollRef.current = null;
+          setPendingMessage(
+            `Still waiting for ${providerSlug} to return an authorization for state ${stateId.slice(0, 6)}… Refresh the page to re-check.`,
+          );
+        }
+      }, 3000);
+    },
+    [],
+  );
+
+  const startAuthorization = async (provider: ProviderEntry) => {
+    // The popup must be opened inside the click gesture; awaiting the API first
+    // is what browsers block.
+    const popup = window.open("about:blank", `alo-oauth-${provider.slug}`, "popup,width=680,height=760");
+    setPendingMessage(null);
+    setBusy(`authorize:${provider.slug}`);
+    try {
+      const payload = await requestJson<{ authorization_url: string; state_id: string; expires_at: string }>(
+        `/api/v1/integrations/${provider.slug}/authorize`,
+        { method: "POST", body: "{}" },
+      );
+      if (!payload || typeof payload.authorization_url !== "string" || typeof payload.state_id !== "string") {
+        throw new Error("The authorization endpoint did not return a provider URL.");
+      }
+      const stateId = payload.state_id;
+      setPendingMessage(
+        `Authorization opened for ${provider.label}. Sign in to the provider, choose the account, then return here. State expires ${new Date(payload.expires_at).toLocaleTimeString()}.`,
+      );
+
+      const expectedOrigin = window.location.origin;
+      const onMessage = (event: MessageEvent) => {
+        if (event.origin !== expectedOrigin) return;
+        if (event.source !== popup) return;
+        if (!event.data || event.data.type !== "alo-oauth-complete") return;
+        if (event.data?.state_id !== stateId) return;
+        window.removeEventListener("message", onMessage);
+        popup?.close();
+        const outcome = event.data.status === "cancelled" ? "Authorization was cancelled." : "Authorization returned.";
+        toast.message(outcome, {
+          description: "The provider still has to confirm the account, permissions, and resource before this is active.",
+        });
+        setPendingMessage(
+          `${outcome} Next: run “Discover resources”, select the page/channel, then “Verify connection”.`,
+        );
+        setBusy(null);
+        void load();
+      };
+      window.addEventListener("message", onMessage);
+
+      if (popup) {
+        popup.location.href = payload.authorization_url;
+        refreshUntilSettled(provider.slug, stateId);
+        const closePoll = window.setInterval(() => {
+          if (!popup.closed) return;
+          window.clearInterval(closePoll);
+          window.removeEventListener("message", onMessage);
+          setBusy(null);
+          void load();
+        }, 700);
+      } else {
+        // Same-tab fallback when popups are blocked — the callback still returns
+        // to the dashboard, so nothing is lost.
+        window.location.assign(payload.authorization_url);
+      }
+    } catch (error) {
+      popup?.close();
+      toast.error(error instanceof Error ? error.message : "Could not start provider authorization.");
+      setPendingMessage(error instanceof Error ? error.message : "Could not start provider authorization.");
+      setBusy(null);
     }
   };
 
-  const handleDisconnect = (id: string, name: string) => {
-    disconnectMutation.mutate({ id });
-    toast.info(`Disconnecting ${name}...`);
+  const runAction = async (
+    label: string,
+    path: string,
+    connection: Connection,
+    body?: unknown,
+  ): Promise<unknown | null> => {
+    setBusy(`${label}:${connection.connection_id}`);
+    try {
+      const result = await requestJson<unknown>(path, {
+        method: "POST",
+        body: body === undefined ? "{}" : JSON.stringify(body),
+      });
+      await load();
+      return result;
+    } catch (error) {
+      toast.error(`${label} failed`, {
+        description: error instanceof Error ? error.message : "Unexpected error.",
+      });
+      return null;
+    } finally {
+      setBusy(null);
+    }
   };
 
-  const requirementItems = useMemo(() => {
-    if (!selectedPlatform) return [];
-    return getRequirementItems(
-      selectedPlatform,
-      data?.requirements?.[selectedPlatform],
-      connectionMethod
+  const handleDiscover = async (connection: Connection) => {
+    const result = await runAction(
+      "Discovery",
+      `/api/v1/integrations/${connection.provider}/connections/${connection.connection_id}/discover`,
+      connection,
     );
-  }, [selectedPlatform, data?.requirements, connectionMethod]);
+    if (result) {
+      const count = Object.values(result as Record<string, unknown>).reduce<number>(
+        (total, value) => total + (Array.isArray(value) ? value.length : 0),
+        0,
+      );
+      toast.success("Discovery finished", {
+        description: count > 0 ? `${count} resource(s) found. Select what to connect.` : "The provider returned no resources.",
+      });
+    }
+  };
 
-  const accounts = data?.accounts || [];
-  const missingPlatforms = data?.missingPlatforms || [];
+  const handleVerify = async (connection: Connection) => {
+    const result = (await runAction(
+      "Verification",
+      `/api/v1/integrations/${connection.provider}/connections/${connection.connection_id}/validate`,
+      connection,
+    )) as { connection_status?: string; verified?: boolean; missing_scopes?: string[]; blockers?: string[] } | null;
+    if (!result) return;
+    if (result.verified) {
+      toast.success("Connection verified by the provider");
+    } else {
+      toast.warning("Not verified yet", {
+        description:
+          result.blockers?.map((b) => BLOCKER_COPY[b] ?? b).join(" ") ||
+          `Provider status: ${result.connection_status ?? "unknown"}`,
+      });
+    }
+  };
 
-  // ─── Render ───────────────────────────────────────────────────────────────
+  const handleRefresh = async (connection: Connection) => {
+    const result = (await runAction(
+      "Refresh",
+      `/api/v1/integrations/${connection.provider}/connections/${connection.connection_id}/refresh`,
+      connection,
+    )) as { refreshed?: boolean; detail?: string } | null;
+    if (!result) return;
+    if (result.refreshed) toast.success("Access token refreshed");
+    else toast.error("Refresh did not succeed", { description: result.detail });
+  };
+
+  const handleRevoke = async (connection: Connection) => {
+    const result = (await runAction(
+      "Disconnect",
+      `/api/v1/integrations/${connection.provider}/connections/${connection.connection_id}/revoke`,
+      connection,
+    )) as { providerNotified?: boolean } | null;
+    if (result) {
+      toast.success("Connection revoked", {
+        description: result.providerNotified
+          ? "The provider was notified and stored tokens were deleted."
+          : "Stored tokens were deleted locally. Revoke the app access at the provider too if you need it.",
+      });
+    }
+  };
+
+  const openResourceDialog = (connection: Connection) => {
+    setResourceDialog(connection);
+    setResourceSelection(new Set(connection.resources.filter((r) => r.selected).map((r) => `${r.type}:${r.resource_id}`)));
+  };
+
+  const saveResourceSelection = async () => {
+    if (!resourceDialog) return;
+    const connection = resourceDialog;
+    const result = await runAction(
+      "Save selection",
+      `/api/v1/integrations/${connection.provider}/connections/${connection.connection_id}/resources`,
+      connection,
+      { resource_ids: Array.from(resourceSelection) },
+    );
+    if (result) {
+      setResourceDialog(null);
+      toast.success("Resource selection saved", {
+        description: "Run “Verify connection” to confirm the provider accepts it.",
+      });
+    }
+  };
+
+  // ─── Render ────────────────────────────────────────────────────────────────
+
+  if (loading) {
+    return (
+      <div className="space-y-4">
+        <Skeleton className="h-9 w-64" />
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
+          {Array.from({ length: 6 }).map((_, index) => (
+            <Skeleton key={index} className="h-44 w-full" />
+          ))}
+        </div>
+      </div>
+    );
+  }
 
   return (
     <div className="space-y-6">
-      {/* Header */}
       <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
         <div>
           <h1 className="text-2xl font-bold tracking-tight flex items-center gap-2">
             <Globe className="h-6 w-6 text-orange-500" />
-            Social Media Accounts
+            Social Accounts
           </h1>
           <p className="text-muted-foreground mt-1">
-            Manage your connected social media platforms
+            Provider OAuth connections. A platform is only marked verified after the provider confirms the account,
+            the permissions, and the selected page/channel.
           </p>
         </div>
-        <Button onClick={openWizard} className="bg-orange-600 hover:bg-orange-700 text-white gap-2">
-          <Plus className="h-4 w-4" />
-          Connect Account
+        <Button variant="outline" className="gap-2" onClick={() => void load()}>
+          <RefreshCw className="h-4 w-4" />
+          Refresh
         </Button>
       </div>
 
-      {/* Security Notice */}
-      <motion.div
-        initial={{ opacity: 0, y: -8 }}
-        animate={{ opacity: 1, y: 0 }}
-        className="rounded-xl border border-blue-200 dark:border-blue-800/40 bg-blue-50/60 dark:bg-blue-950/30 backdrop-blur-sm p-4 flex items-start gap-3"
-      >
+      <div className="rounded-xl border border-blue-200 dark:border-blue-800/40 bg-blue-50/60 dark:bg-blue-950/30 p-4 flex items-start gap-3">
         <Lock className="h-5 w-5 text-blue-600 dark:text-blue-400 mt-0.5 shrink-0" />
         <p className="text-sm text-blue-800 dark:text-blue-200">
-          <span className="font-semibold">No passwords stored.</span> Only OAuth
-          tokens and API keys are encrypted at rest using AES-256. Your credentials
-          are never shared with third parties.
+          <span className="font-semibold">Tokens never reach the browser.</span> Authorization codes are exchanged
+          server-to-server and stored with AES-256-GCM. This screen only ever receives masked credential hints and the
+          scopes the provider confirmed.
         </p>
-      </motion.div>
+      </div>
 
-      {/* Accounts Grid */}
-      {isLoading ? (
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
-          {Array.from({ length: 3 }).map((_, i) => (
-            <Card key={i} className="border-0 shadow-md">
-              <CardContent className="p-6">
-                <div className="flex items-center gap-3">
-                  <Skeleton className="h-10 w-10 rounded-lg" />
-                  <div className="space-y-2 flex-1">
-                    <Skeleton className="h-4 w-28" />
-                    <Skeleton className="h-3 w-20" />
-                  </div>
-                </div>
-              </CardContent>
-            </Card>
-          ))}
+      {loadError && (
+        <div className="rounded-xl border border-destructive/40 bg-destructive/5 p-4 text-sm text-destructive flex items-start gap-2">
+          <ShieldAlert className="h-5 w-5 shrink-0" />
+          <div>
+            <p className="font-medium">Could not load connection state</p>
+            <p className="mt-1">{loadError}</p>
+          </div>
         </div>
-      ) : accounts.length === 0 ? (
-        <Card className="border-dashed border-2 bg-muted/30">
-          <CardContent className="flex flex-col items-center justify-center py-16 text-center">
-            <div className="h-16 w-16 rounded-2xl bg-orange-100 dark:bg-orange-900/30 flex items-center justify-center mb-4">
-              <CircleDot className="h-8 w-8 text-orange-500" />
-            </div>
-            <h3 className="text-lg font-semibold">No accounts connected</h3>
-            <p className="text-muted-foreground text-sm mt-1 max-w-md">
-              Connect your social media accounts to start managing your content and engagement across platforms.
-            </p>
-            <Button
-              onClick={openWizard}
-              variant="outline"
-              className="mt-4 gap-2 border-orange-300 text-orange-600 hover:bg-orange-50 dark:border-orange-700 dark:text-orange-400 dark:hover:bg-orange-950/30"
-            >
-              <Plus className="h-4 w-4" />
-              Connect Your First Account
-            </Button>
-          </CardContent>
-        </Card>
-      ) : (
-        <motion.div
-          initial={{ opacity: 0 }}
-          animate={{ opacity: 1 }}
-          className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4"
-        >
-          <AnimatePresence mode="popLayout">
-            {accounts.map((account, i) => (
-              <motion.div
-                key={account.id}
-                initial={{ opacity: 0, scale: 0.95 }}
-                animate={{ opacity: 1, scale: 1 }}
-                transition={{ delay: i * 0.05 }}
-                layout
-              >
-                <Card className="border-0 shadow-md hover:shadow-lg transition-shadow group overflow-hidden">
-                  <div
-                    className="h-1"
-                    style={{
-                      backgroundColor:
-                        PLATFORM_COLORS[account.platform] || "#6B7280",
-                    }}
-                  />
-                  <CardContent className="p-5">
-                    <div className="flex items-start justify-between">
-                      <div className="flex items-center gap-3">
-                        <PlatformIcon platform={account.platform} />
-                        <div>
-                          <h3 className="font-semibold text-sm">
-                            {account.accountName}
-                          </h3>
-                          {account.accountHandle && (
-                            <p className="text-xs text-muted-foreground">
-                              @{account.accountHandle}
-                            </p>
-                          )}
-                        </div>
-                      </div>
-                      <Badge
-                        variant={
-                          account.status === "active"
-                            ? "default"
-                            : "secondary"
-                        }
-                        className={
-                          account.status === "active"
-                            ? "bg-emerald-100 text-emerald-700 dark:bg-emerald-900/40 dark:text-emerald-300"
-                            : "bg-amber-100 text-amber-700 dark:bg-amber-900/40 dark:text-amber-300"
-                        }
-                      >
-                        <CircleDot className="h-3 w-3 mr-1" />
-                        {account.status}
-                      </Badge>
-                    </div>
-
-                    <Separator className="my-3" />
-
-                    <div className="flex items-center justify-between">
-                      <div className="flex items-center gap-1.5 text-xs text-muted-foreground">
-                        <RefreshCw className="h-3 w-3" />
-                        {account.lastSyncedAt
-                          ? `Synced ${new Date(account.lastSyncedAt).toLocaleDateString()}`
-                          : "Not yet synced"}
-                      </div>
-                      <Button
-                        variant="ghost"
-                        size="sm"
-                        className="h-7 px-2 text-destructive hover:text-destructive hover:bg-destructive/10 opacity-0 group-hover:opacity-100 transition-opacity"
-                        onClick={() =>
-                          handleDisconnect(account.id, account.accountName)
-                        }
-                        disabled={disconnectMutation.isLoading}
-                      >
-                        <Unplug className="h-3.5 w-3.5" />
-                      </Button>
-                    </div>
-                  </CardContent>
-                </Card>
-              </motion.div>
-            ))}
-          </AnimatePresence>
-        </motion.div>
       )}
 
-      {/* ─── Connect Wizard Dialog ─────────────────────────────────────────── */}
-      <Dialog
-        open={wizardOpen}
-        onOpenChange={(open) => {
-          if (!open) resetWizard();
-        }}
-      >
-        <DialogContent className="sm:max-w-2xl max-h-[90vh] overflow-hidden flex flex-col p-0">
-          {/* Wizard Header with Step Indicator */}
-          <div className="px-6 pt-6 pb-4 border-b">
-            <DialogHeader>
-              <DialogTitle className="text-lg">Connect Social Account</DialogTitle>
-              <DialogDescription>
-                Step {wizardStep + 1} of {WIZARD_STEPS.length} — {WIZARD_STEPS[wizardStep].title}
-              </DialogDescription>
-            </DialogHeader>
-            {/* Progress Steps */}
-            <div className="flex items-center gap-1 mt-4">
-              {WIZARD_STEPS.map((step, i) => {
-                const StepIcon = step.icon;
-                const isActive = i === wizardStep;
-                const isComplete = i < wizardStep;
-                return (
-                  <div
-                    key={i}
-                    className="flex items-center"
-                  >
-                    <div
-                      className={`
-                        flex items-center justify-center rounded-full transition-all duration-300
-                        ${isComplete ? "bg-orange-500 text-white scale-90" : ""}
-                        ${isActive ? "bg-orange-500 text-white ring-2 ring-orange-200 dark:ring-orange-800" : ""}
-                        ${!isComplete && !isActive ? "bg-muted text-muted-foreground" : ""}
-                      `}
-                      style={{ width: 28, height: 28, fontSize: 10 }}
-                    >
-                      {isComplete ? (
-                        <Check className="h-3.5 w-3.5" />
-                      ) : (
-                        <StepIcon className="h-3.5 w-3.5" />
-                      )}
+      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
+        {providers.map((provider) => {
+          const connection = connectionsByProvider.get(provider.slug) ?? null;
+          const presentation = statusPresentation(connection, provider);
+          const working = busy?.endsWith(`:${provider.slug}`) || busy?.endsWith(`:${connection?.connection_id}`);
+          return (
+            <Card key={provider.slug} className="border shadow-sm overflow-hidden">
+              <div className="h-1" style={{ backgroundColor: PROVIDER_COLORS[provider.slug] || "#6B7280" }} />
+              <CardHeader className="pb-2">
+                <div className="flex items-start justify-between gap-2">
+                  <div className="flex items-center gap-3 min-w-0">
+                    <ProviderIcon slug={provider.slug} />
+                    <div className="min-w-0">
+                      <CardTitle className="text-sm truncate">{provider.label}</CardTitle>
+                      <CardDescription className="text-xs truncate">
+                        {connection?.auth_method === "oauth" ? "OAuth 2.0" : provider.authMethod}
+                      </CardDescription>
                     </div>
-                    {i < WIZARD_STEPS.length - 1 && (
-                      <div
-                        className={`h-0.5 w-6 transition-colors ${
-                          isComplete ? "bg-orange-500" : "bg-muted"
-                        }`}
-                      />
-                    )}
                   </div>
-                );
-              })}
-            </div>
-          </div>
+                  <Badge variant="secondary" className={`shrink-0 ${TONE_CLASSES[presentation.tone]}`}>
+                    {presentation.tone === "verified" ? (
+                      <ShieldCheck className="h-3 w-3 mr-1" />
+                    ) : (
+                      <CircleDot className="h-3 w-3 mr-1" />
+                    )}
+                    {presentation.label}
+                  </Badge>
+                </div>
+              </CardHeader>
+              <CardContent className="space-y-3 text-xs">
+                <p className="text-muted-foreground">{presentation.detail}</p>
 
-          {/* Wizard Body */}
-          <ScrollArea className="flex-1 min-h-0">
-            <div className="p-6">
-              <AnimatePresence mode="wait">
-                {/* Step 0: Platform Selection */}
-                {wizardStep === 0 && (
-                  <motion.div
-                    key="step-platforms"
-                    initial={{ opacity: 0, x: 20 }}
-                    animate={{ opacity: 1, x: 0 }}
-                    exit={{ opacity: 0, x: -20 }}
-                    className="space-y-4"
-                  >
-                    <p className="text-sm text-muted-foreground">
-                      Select the social media platform you want to connect.
+                {connection && connection.granted_scopes.length > 0 && (
+                  <div>
+                    <p className="font-medium text-foreground">Confirmed permissions</p>
+                    <p className="text-muted-foreground break-words">{connection.granted_scopes.join(", ")}</p>
+                  </div>
+                )}
+                {connection && connection.missing_core_scopes.length > 0 && (
+                  <div className="rounded-md bg-amber-50 dark:bg-amber-950/30 p-2">
+                    <p className="font-medium text-amber-800 dark:text-amber-300">Missing required permissions</p>
+                    <p className="text-amber-700 dark:text-amber-400 break-words">
+                      {connection.missing_core_scopes.join(", ")}
                     </p>
-                    <div className="grid grid-cols-3 sm:grid-cols-3 gap-3">
-                      {(data?.platforms && data.platforms.length > 0 ? data.platforms : ["Facebook", "Instagram", "LinkedIn", "X", "YouTube", "TikTok", "Pinterest", "Telegram"]).map(
-                        (platform) => {
-                          const isConnected =
-                            data?.connectedPlatforms?.includes(platform);
-                          return (
-                            <motion.button
-                              key={platform}
-                              whileHover={{ scale: 1.03 }}
-                              whileTap={{ scale: 0.97 }}
-                              disabled={isConnected}
-                              onClick={() => handlePlatformSelect(platform)}
-                              className={`
-                                relative flex flex-col items-center gap-2 p-4 rounded-xl border-2 transition-colors
-                                ${
-                                  isConnected
-                                    ? "opacity-50 cursor-not-allowed border-muted bg-muted/30"
-                                    : "hover:border-orange-400 dark:hover:border-orange-600 border-muted hover:bg-orange-50/50 dark:hover:bg-orange-950/20"
-                                }
-                              `}
-                            >
-                              <PlatformIcon platform={platform} size="lg" />
-                              <span className="text-xs font-medium">
-                                {platform}
-                              </span>
-                              {isConnected && (
-                                <Badge
-                                  variant="secondary"
-                                  className="absolute -top-1.5 -right-1.5 text-[9px] px-1.5 py-0 bg-emerald-500 text-white"
-                                >
-                                  Connected
-                                </Badge>
-                              )}
-                            </motion.button>
-                          );
-                        }
-                      )}
-                    </div>
-                  </motion.div>
+                  </div>
+                )}
+                {connection && (
+                  <div className="grid grid-cols-2 gap-1 text-muted-foreground">
+                    <span>Resources selected</span>
+                    <span className="text-right text-foreground">{connection.selected_resource_count}</span>
+                    <span>Token expires</span>
+                    <span className="text-right text-foreground">
+                      {connection.token_expires_at ? new Date(connection.token_expires_at).toLocaleString() : "—"}
+                    </span>
+                    <span>Last validated</span>
+                    <span className="text-right text-foreground">
+                      {connection.last_validated_at ? new Date(connection.last_validated_at).toLocaleString() : "Never"}
+                    </span>
+                    <span>Refresh supported</span>
+                    <span className="text-right text-foreground">{connection.refresh_supported ? "Yes" : "No"}</span>
+                  </div>
                 )}
 
-                {/* Step 1: Connection Method */}
-                {wizardStep === 1 && selectedPlatform && (
-                  <motion.div
-                    key="step-method"
-                    initial={{ opacity: 0, x: 20 }}
-                    animate={{ opacity: 1, x: 0 }}
-                    exit={{ opacity: 0, x: -20 }}
-                    className="space-y-4"
-                  >
-                    <div className="flex items-center gap-3 mb-2">
-                      <PlatformIcon platform={selectedPlatform} size="md" />
-                      <div>
-                        <h3 className="font-semibold">{selectedPlatform}</h3>
-                        <p className="text-xs text-muted-foreground">
-                          Choose how to connect
-                        </p>
-                      </div>
-                    </div>
-                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                      <motion.button
-                        whileHover={{ scale: 1.02 }}
-                        whileTap={{ scale: 0.98 }}
-                        onClick={() => handleTestMethod("oauth")}
-                        className={`
-                          relative flex flex-col items-center gap-3 p-6 rounded-xl border-2 transition-colors text-center
-                          ${
-                            connectionMethod === "oauth" && wizardStep >= 1
-                              ? "border-orange-500 bg-orange-50/50 dark:bg-orange-950/20"
-                              : "border-muted hover:border-blue-400 dark:hover:border-blue-600 hover:bg-blue-50/50 dark:hover:bg-blue-950/20"
-                          }
-                        `}
-                      >
-                        <div className="h-12 w-12 rounded-full bg-blue-100 dark:bg-blue-900/40 flex items-center justify-center">
-                          <KeyRound className="h-6 w-6 text-blue-600 dark:text-blue-400" />
-                        </div>
-                        <div>
-                          <h4 className="font-semibold text-sm">OAuth Login</h4>
-                          <p className="text-xs text-muted-foreground mt-1">
-                            Secure login via {selectedPlatform} authorization
-                          </p>
-                        </div>
-                        {connectionMethod === "oauth" && wizardStep >= 1 && (
-                          <Badge className="absolute -top-1.5 -right-1.5 bg-orange-500 text-white text-[9px] px-1.5 py-0">
-                            Selected
-                          </Badge>
-                        )}
-                      </motion.button>
-                      <motion.button
-                        whileHover={{ scale: 1.02 }}
-                        whileTap={{ scale: 0.98 }}
-                        onClick={() => handleTestMethod("api")}
-                        className={`
-                          relative flex flex-col items-center gap-3 p-6 rounded-xl border-2 transition-colors text-center
-                          ${
-                            connectionMethod === "api" && wizardStep >= 1
-                              ? "border-orange-500 bg-orange-50/50 dark:bg-orange-950/20"
-                              : "border-muted hover:border-emerald-400 dark:hover:border-emerald-600 hover:bg-emerald-50/50 dark:hover:bg-emerald-950/20"
-                          }
-                        `}
-                      >
-                        <div className="h-12 w-12 rounded-full bg-emerald-100 dark:bg-emerald-900/40 flex items-center justify-center">
-                          <Zap className="h-6 w-6 text-emerald-600 dark:text-emerald-400" />
-                        </div>
-                        <div>
-                          <h4 className="font-semibold text-sm">
-                            API Setup Wizard
-                          </h4>
-                          <p className="text-xs text-muted-foreground mt-1">
-                            Manual API key &amp; credential configuration
-                          </p>
-                        </div>
-                        {connectionMethod === "api" && wizardStep >= 1 && (
-                          <Badge className="absolute -top-1.5 -right-1.5 bg-orange-500 text-white text-[9px] px-1.5 py-0">
-                            Selected
-                          </Badge>
-                        )}
-                      </motion.button>
-                    </div>
+                <Separator />
+
+                <div className="flex flex-wrap gap-2">
+                  {!provider.configured ? (
+                    <Badge variant="secondary" className="bg-muted text-muted-foreground">
+                      <KeyRound className="h-3 w-3 mr-1" />
+                      Credentials missing
+                    </Badge>
+                  ) : (
                     <Button
-                      variant="ghost"
                       size="sm"
-                      onClick={() => setWizardStep(0)}
-                      className="text-muted-foreground"
+                      className="h-7 gap-1 bg-orange-600 hover:bg-orange-700 text-white"
+                      disabled={working}
+                      onClick={() => {
+                        setSelectedProvider(provider);
+                        setDialogOpen(true);
+                        void startAuthorization(provider);
+                      }}
                     >
-                      <ChevronLeft className="h-4 w-4 mr-1" />
-                      Back to platforms
+                      {working ? <Loader2 className="h-3 w-3 animate-spin" /> : <KeyRound className="h-3 w-3" />}
+                      {connection ? "Reconnect" : "Connect"}
                     </Button>
-                  </motion.div>
-                )}
+                  )}
 
-                {/* Step 2: AI Requirements Detection */}
-                {wizardStep === 2 && selectedPlatform && (
-                  <motion.div
-                    key="step-requirements"
-                    initial={{ opacity: 0, x: 20 }}
-                    animate={{ opacity: 1, x: 0 }}
-                    exit={{ opacity: 0, x: -20 }}
-                    className="space-y-4"
-                  >
-                    <div className="flex items-center gap-2 mb-2">
-                      <Shield className="h-5 w-5 text-orange-500" />
-                      <h3 className="font-semibold">AI Requirements Detection</h3>
-                    </div>
-                    <p className="text-sm text-muted-foreground">
-                      Checking {selectedPlatform} integration requirements for{" "}
-                      {connectionMethod === "oauth" ? "OAuth" : "API"} connection.
-                    </p>
-                    <Card className="border-muted bg-muted/30">
-                      <CardContent className="p-4 space-y-3">
-                        {requirementItems.map((item, i) => (
-                          <motion.div
-                            key={item.label}
-                            initial={{ opacity: 0, x: -10 }}
-                            animate={{ opacity: 1, x: 0 }}
-                            transition={{ delay: i * 0.08 }}
-                            className="flex items-center justify-between py-1"
-                          >
-                            <div className="flex items-center gap-2">
-                              {item.met ? (
-                                <div className="h-5 w-5 rounded-full bg-emerald-100 dark:bg-emerald-900/40 flex items-center justify-center">
-                                  <Check className="h-3 w-3 text-emerald-600 dark:text-emerald-400" />
-                                </div>
-                              ) : (
-                                <div className="h-5 w-5 rounded-full bg-red-100 dark:bg-red-900/40 flex items-center justify-center">
-                                  <XIcon className="h-3 w-3 text-red-600 dark:text-red-400" />
-                                </div>
-                              )}
-                              <span className="text-sm">{item.label}</span>
-                            </div>
-                            <Badge
-                              variant="secondary"
-                              className={
-                                item.met
-                                  ? "bg-emerald-100 text-emerald-700 dark:bg-emerald-900/40 dark:text-emerald-300 text-[10px]"
-                                  : "bg-red-100 text-red-700 dark:bg-red-900/40 dark:text-red-300 text-[10px]"
-                              }
-                            >
-                              {item.met ? "Ready" : "Required"}
-                            </Badge>
-                          </motion.div>
-                        ))}
-                      </CardContent>
-                    </Card>
-                    {requirementItems.every((r) => r.met) && (
-                      <motion.p
-                        initial={{ opacity: 0 }}
-                        animate={{ opacity: 1 }}
-                        className="text-sm text-emerald-600 dark:text-emerald-400 font-medium"
-                      >
-                        ✓ All requirements are available. Proceed to setup.
-                      </motion.p>
-                    )}
-                  </motion.div>
-                )}
-
-                {/* Step 3: Setup Instructions */}
-                {wizardStep === 3 && selectedPlatform && (
-                  <motion.div
-                    key="step-instructions"
-                    initial={{ opacity: 0, x: 20 }}
-                    animate={{ opacity: 1, x: 0 }}
-                    exit={{ opacity: 0, x: -20 }}
-                    className="space-y-4"
-                  >
-                    <div className="flex items-center gap-2 mb-2">
-                      <AlertTriangle className="h-5 w-5 text-amber-500" />
-                      <h3 className="font-semibold">Setup Instructions</h3>
-                    </div>
-                    <p className="text-sm text-muted-foreground">
-                      Follow these steps to set up {selectedPlatform} integration.
-                    </p>
-                    <div className="space-y-3">
-                      {data?.requirements?.[selectedPlatform]?.setupGuide.map(
-                        (step, i) => (
-                          <motion.div
-                            key={i}
-                            initial={{ opacity: 0, y: 8 }}
-                            animate={{ opacity: 1, y: 0 }}
-                            transition={{ delay: i * 0.1 }}
-                            className="flex items-start gap-3"
-                          >
-                            <div
-                              className="h-7 w-7 rounded-full flex items-center justify-center text-xs font-bold shrink-0"
-                              style={{
-                                backgroundColor:
-                                  PLATFORM_COLORS[selectedPlatform] || "#6B7280",
-                                color: "white",
-                              }}
-                            >
-                              {i + 1}
-                            </div>
-                            <div className="pt-0.5">
-                              <p className="text-sm">{step}</p>
-                            </div>
-                          </motion.div>
-                        )
-                      ) || (
-                        <p className="text-sm text-muted-foreground">
-                          No specific setup instructions available for this platform.
-                        </p>
-                      )}
-                    </div>
-                    {data?.requirements?.[selectedPlatform]?.oauthUrl && (
+                  {connection && (
+                    <>
                       <Button
-                        variant="outline"
                         size="sm"
-                        className="gap-2 mt-2"
-                        onClick={() => {
-                          window.open(
-                            data?.requirements?.[selectedPlatform]?.oauthUrl,
-                            "_blank"
-                          );
-                        }}
+                        variant="outline"
+                        className="h-7 gap-1"
+                        disabled={busy !== null}
+                        onClick={() => void handleDiscover(connection)}
                       >
-                        <ExternalLink className="h-3.5 w-3.5" />
-                        Open Developer Portal
+                        <ListChecks className="h-3 w-3" />
+                        Discover resources
                       </Button>
-                    )}
-                  </motion.div>
-                )}
-
-                {/* Step 4: Token Input */}
-                {wizardStep === 4 && selectedPlatform && (
-                  <motion.div
-                    key="step-token"
-                    initial={{ opacity: 0, x: 20 }}
-                    animate={{ opacity: 1, x: 0 }}
-                    exit={{ opacity: 0, x: -20 }}
-                    className="space-y-4"
-                  >
-                    <div className="flex items-center gap-2 mb-2">
-                      <Lock className="h-5 w-5 text-orange-500" />
-                      <h3 className="font-semibold">
-                        {connectionMethod === "oauth"
-                          ? "OAuth Token"
-                          : "API Key Setup"}
-                      </h3>
-                    </div>
-                    <p className="text-sm text-muted-foreground">
-                      Enter your{" "}
-                      {connectionMethod === "oauth"
-                        ? "OAuth access token from the authorization flow"
-                        : "API key or access token"}{" "}
-                      for {selectedPlatform}.
-                    </p>
-                    <div className="space-y-3">
-                      <div className="space-y-2">
-                        <Label htmlFor="account-name">Account Name</Label>
-                        <Input
-                          id="account-name"
-                          value={accountName}
-                          onChange={(e) => setAccountName(e.target.value)}
-                          placeholder={`My ${selectedPlatform}`}
-                        />
-                      </div>
-                      <div className="space-y-2">
-                        <Label htmlFor="account-handle">Handle / Username (optional)</Label>
-                        <Input
-                          id="account-handle"
-                          value={accountHandle}
-                          onChange={(e) => setAccountHandle(e.target.value)}
-                          placeholder="@username"
-                        />
-                      </div>
-                      <div className="space-y-2">
-                        <Label htmlFor="access-token">
-                          {connectionMethod === "oauth"
-                            ? "Access Token"
-                            : "API Key / Token"}
-                        </Label>
-                        <Input
-                          id="access-token"
-                          type="password"
-                          value={accessToken}
-                          onChange={(e) => setAccessToken(e.target.value)}
-                          placeholder={
-                            connectionMethod === "oauth"
-                              ? "Enter OAuth access token..."
-                              : "Enter API key or token..."
-                          }
-                          className="font-mono text-sm"
-                        />
-                        <p className="text-xs text-muted-foreground flex items-center gap-1">
-                          <Lock className="h-3 w-3" />
-                          Token will be encrypted (AES-256) and stored securely.
-                          No passwords are ever stored.
-                        </p>
-                      </div>
-                    </div>
-                  </motion.div>
-                )}
-
-                {/* Step 5: Connection Test */}
-                {wizardStep === 5 && selectedPlatform && (
-                  <motion.div
-                    key="step-test"
-                    initial={{ opacity: 0, x: 20 }}
-                    animate={{ opacity: 1, x: 0 }}
-                    exit={{ opacity: 0, x: -20 }}
-                    className="flex flex-col items-center justify-center py-8 space-y-6"
-                  >
-                    {testing && !connectSuccess && (
-                      <>
-                        <div className="relative">
-                          <div className="h-20 w-20 rounded-full border-4 border-orange-200 dark:border-orange-800" />
-                          <motion.div
-                            className="absolute inset-0 rounded-full border-4 border-transparent border-t-orange-500"
-                            animate={{ rotate: 360 }}
-                            transition={{
-                              duration: 1,
-                              repeat: Infinity,
-                              ease: "linear",
-                            }}
-                          />
-                          <div className="absolute inset-0 flex items-center justify-center">
-                            <PlatformIcon platform={selectedPlatform} size="sm" />
-                          </div>
-                        </div>
-                        <div className="text-center">
-                          <h3 className="font-semibold">
-                            Testing connection to {selectedPlatform}...
-                          </h3>
-                          <p className="text-sm text-muted-foreground mt-1">
-                            Verifying credentials and permissions
-                          </p>
-                        </div>
-                        <div className="space-y-2 w-full max-w-xs">
-                          <motion.div
-                            initial={{ opacity: 0 }}
-                            animate={{ opacity: 1 }}
-                            transition={{ delay: 0.5 }}
-                            className="flex items-center gap-2 text-sm text-muted-foreground"
-                          >
-                            <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                            Validating token...
-                          </motion.div>
-                          <motion.div
-                            initial={{ opacity: 0 }}
-                            animate={{ opacity: 1 }}
-                            transition={{ delay: 1.2 }}
-                            className="flex items-center gap-2 text-sm text-muted-foreground"
-                          >
-                            <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                            Checking permissions...
-                          </motion.div>
-                          <motion.div
-                            initial={{ opacity: 0 }}
-                            animate={{ opacity: 1 }}
-                            transition={{ delay: 1.8 }}
-                            className="flex items-center gap-2 text-sm text-muted-foreground"
-                          >
-                            <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                            Fetching account details...
-                          </motion.div>
-                        </div>
-                      </>
-                    )}
-                    {!testing && connectSuccess && (
-                      <>
-                        <motion.div
-                          initial={{ scale: 0 }}
-                          animate={{ scale: 1 }}
-                          transition={{
-                            type: "spring",
-                            stiffness: 200,
-                            damping: 15,
-                          }}
-                          className="h-20 w-20 rounded-full bg-emerald-100 dark:bg-emerald-900/40 flex items-center justify-center"
+                      <Button
+                        size="sm"
+                        variant="outline"
+                        className="h-7 gap-1"
+                        disabled={busy !== null || connection.resources.length === 0}
+                        onClick={() => openResourceDialog(connection)}
+                      >
+                        <Check className="h-3 w-3" />
+                        Select
+                      </Button>
+                      <Button
+                        size="sm"
+                        variant="outline"
+                        className="h-7 gap-1"
+                        disabled={busy !== null}
+                        onClick={() => void handleVerify(connection)}
+                      >
+                        <Shield className="h-3 w-3" />
+                        Verify
+                      </Button>
+                      {connection.refresh_supported && (
+                        <Button
+                          size="sm"
+                          variant="ghost"
+                          className="h-7 gap-1"
+                          disabled={busy !== null}
+                          onClick={() => void handleRefresh(connection)}
                         >
-                          <motion.div
-                            initial={{ scale: 0, rotate: -180 }}
-                            animate={{ scale: 1, rotate: 0 }}
-                            transition={{ delay: 0.2 }}
-                          >
-                            <Check className="h-10 w-10 text-emerald-600 dark:text-emerald-400" />
-                          </motion.div>
-                        </motion.div>
-                        <div className="text-center">
-                          <h3 className="font-semibold text-lg text-emerald-600 dark:text-emerald-400">
-                            Connection Successful!
-                          </h3>
-                          <p className="text-sm text-muted-foreground mt-1">
-                            {accountName} has been connected to {selectedPlatform}
-                          </p>
-                        </div>
-                      </>
-                    )}
-                  </motion.div>
-                )}
-              </AnimatePresence>
-            </div>
-          </ScrollArea>
+                          <RefreshCw className="h-3 w-3" />
+                          Refresh token
+                        </Button>
+                      )}
+                      <Button
+                        size="sm"
+                        variant="ghost"
+                        className="h-7 gap-1 text-destructive hover:text-destructive"
+                        disabled={busy !== null}
+                        onClick={() => void handleRevoke(connection)}
+                      >
+                        <Unplug className="h-3 w-3" />
+                        Disconnect
+                      </Button>
+                    </>
+                  )}
+                </div>
 
-          {/* Wizard Footer */}
-          <div className="px-6 py-4 border-t bg-muted/30 flex items-center justify-between">
-            <Button
-              variant="ghost"
-              size="sm"
-              onClick={() => setWizardStep(Math.max(0, wizardStep - 1))}
-              disabled={wizardStep === 0}
-              className="gap-1"
-            >
-              <ChevronLeft className="h-4 w-4" />
-              Back
-            </Button>
-            {wizardStep < 4 ? (
-              <Button
-                size="sm"
-                className="bg-orange-600 hover:bg-orange-700 text-white gap-1"
-                onClick={() => setWizardStep(wizardStep + 1)}
-                disabled={wizardStep === 0 && !selectedPlatform}
-              >
-                Next
-                <ChevronRight className="h-4 w-4" />
-              </Button>
-            ) : wizardStep === 4 ? (
-              <Button
-                size="sm"
-                className="bg-orange-600 hover:bg-orange-700 text-white gap-1"
-                onClick={handleConnect}
-                disabled={!accessToken.trim() || connectMutation.isLoading}
-              >
-                {connectMutation.isLoading ? (
-                  <Loader2 className="h-4 w-4 animate-spin" />
-                ) : (
-                  <Zap className="h-4 w-4" />
-                )}
-                Verify &amp; Connect
-              </Button>
-            ) : (
-              <Button
-                size="sm"
-                className="bg-emerald-600 hover:bg-emerald-700 text-white gap-1"
-                onClick={resetWizard}
-                disabled={!connectSuccess}
-              >
-                <Check className="h-4 w-4" />
-                Done
-              </Button>
+                <a
+                  href={provider.docsUrl}
+                  target="_blank"
+                  rel="noreferrer noopener"
+                  className="inline-flex items-center gap-1 text-muted-foreground hover:text-foreground"
+                >
+                  <ExternalLink className="h-3 w-3" />
+                  Provider setup docs
+                </a>
+              </CardContent>
+            </Card>
+          );
+        })}
+      </div>
+
+      {/* Authorization guidance dialog */}
+      <Dialog open={dialogOpen} onOpenChange={(open) => !open && setDialogOpen(false)}>
+        <DialogContent className="sm:max-w-lg">
+          <DialogHeader>
+            <DialogTitle>Connecting {selectedProvider?.label ?? "provider"}</DialogTitle>
+            <DialogDescription>
+              Method: {connectionMethod === "oauth" ? "OAuth 2.0 authorization code (PKCE where supported)" : "OAuth"}
+            </DialogDescription>
+          </DialogHeader>
+          <div className="space-y-3 text-sm">
+            <p className="flex items-start gap-2">
+              <Check className="h-4 w-4 text-emerald-600 mt-0.5" /> A provider-hosted popup opens in this click. Sign in
+              there — this dashboard never sees the password.
+            </p>
+            <p className="flex items-start gap-2">
+              <Check className="h-4 w-4 text-emerald-600 mt-0.5" /> The authorization code is exchanged server-side;
+              tokens are encrypted and never returned here.
+            </p>
+            <p className="flex items-start gap-2">
+              <AlertTriangle className="h-4 w-4 text-amber-500 mt-0.5" /> Consent alone is not a connection. Discover
+              the resources, select one, then verify before this account is used for publishing.
+            </p>
+            {pendingMessage && (
+              <p className="rounded-md bg-muted p-3 text-muted-foreground">{pendingMessage}</p>
             )}
           </div>
+          <DialogFooter>
+            <Button variant="outline" onClick={() => setDialogOpen(false)}>
+              Close
+            </Button>
+            {selectedProvider?.configured && (
+              <Button
+                className="bg-orange-600 hover:bg-orange-700 text-white gap-1"
+                disabled={busy !== null}
+                onClick={() => selectedProvider && void startAuthorization(selectedProvider)}
+              >
+                {busy ? <Loader2 className="h-4 w-4 animate-spin" /> : <KeyRound className="h-4 w-4" />}
+                Reopen authorization
+              </Button>
+            )}
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      {/* Resource selection dialog */}
+      <Dialog open={resourceDialog !== null} onOpenChange={(open) => !open && setResourceDialog(null)}>
+        <DialogContent className="sm:max-w-xl max-h-[80vh] overflow-y-auto">
+          <DialogHeader>
+            <DialogTitle>Select resources to connect</DialogTitle>
+            <DialogDescription>
+              Only resources the provider returned for this account are listed. Nothing is selected automatically.
+            </DialogDescription>
+          </DialogHeader>
+          <div className="space-y-2">
+            {(resourceDialog?.resources ?? []).map((resource) => {
+              const key = `${resource.type}:${resource.resource_id}`;
+              const checked = resourceSelection.has(key);
+              return (
+                <label
+                  key={resource.id}
+                  className="flex items-start gap-3 rounded-md border p-3 cursor-pointer hover:bg-muted/40"
+                >
+                  <input
+                    type="checkbox"
+                    className="mt-1"
+                    checked={checked}
+                    onChange={(event) => {
+                      setResourceSelection((previous) => {
+                        const next = new Set(previous);
+                        if (event.target.checked) next.add(key);
+                        else next.delete(key);
+                        return next;
+                      });
+                    }}
+                  />
+                  <div className="min-w-0">
+                    <p className="text-sm font-medium truncate">{resource.name || resource.resource_id}</p>
+                    <p className="text-xs text-muted-foreground">
+                      {resource.type} · {resource.resource_id}
+                      {resource.permission ? ` · ${resource.permission}` : ""}
+                    </p>
+                  </div>
+                </label>
+              );
+            })}
+            {(resourceDialog?.resources ?? []).length === 0 && (
+              <p className="text-sm text-muted-foreground flex items-center gap-2">
+                <XIcon className="h-4 w-4" />
+                No resources discovered yet. Run discovery first.
+              </p>
+            )}
+          </div>
+          <DialogFooter>
+            <Button variant="outline" onClick={() => setResourceDialog(null)}>
+              Cancel
+            </Button>
+            <Button
+              className="bg-emerald-600 hover:bg-emerald-700 text-white"
+              disabled={busy !== null}
+              onClick={() => void saveResourceSelection()}
+            >
+              {busy ? <Loader2 className="h-4 w-4 animate-spin" /> : <Check className="h-4 w-4" />}
+              Save selection
+            </Button>
+          </DialogFooter>
         </DialogContent>
       </Dialog>
     </div>

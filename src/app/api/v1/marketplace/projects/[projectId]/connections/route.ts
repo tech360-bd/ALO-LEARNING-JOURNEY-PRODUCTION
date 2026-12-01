@@ -104,6 +104,10 @@ export async function POST(
         providerId: body.providerId,
         currentState: 'discovered',
         authMethod: body.authMethod || 'manual',
+        // Supplied explicitly: databases created before the dbgenerated TEXT
+        // default was added have no column default (MySQL 1364 / P2011).
+        errorLog: '[]',
+        retryConfig: '{}',
         createdBy: ctx.userId,
         updatedBy: ctx.userId,
       },

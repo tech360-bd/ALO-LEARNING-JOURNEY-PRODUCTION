@@ -42,6 +42,7 @@ import {
 import { Label } from '@/components/ui/label';
 import { Skeleton } from '@/components/ui/skeleton';
 import { useAppStore } from '@/stores/app-store';
+import { toast } from 'sonner';
 
 // ==================== TYPES ====================
 
@@ -199,8 +200,19 @@ function CategoryRow({
 
 // ==================== TOOL CARD ====================
 
-function ToolCard({ tool, onConnect }: { tool: Tool; onConnect: (t: Tool) => void }) {
+type ToolCardProps = {
+  tool: Tool;
+  onConnect: (t: Tool) => void;
+  onTest: (t: Tool) => void;
+  onDisconnect: (t: Tool) => void;
+  testing: boolean;
+};
+
+function ToolCard({ tool, onConnect, onTest, onDisconnect, testing }: ToolCardProps) {
+  // `active` is only ever set by a successful provider probe. Anything the user
+  // merely typed stays `credentials_submitted` and is shown as such.
   const isConnected = tool.connection?.status === 'active';
+  const isSubmitted = tool.connection?.status === 'credentials_submitted';
   const hasError = tool.connection?.status === 'error';
   const catCfg = CATEGORY_CONFIG[tool.category] || { label: tool.category, color: '#666' };
   const autoCfg = AUTO_LABELS[tool.automationLevel] || { label: tool.automationLevel, variant: 'outline' as const };
@@ -243,9 +255,14 @@ function ToolCard({ tool, onConnect }: { tool: Tool; onConnect: (t: Tool) => voi
                     <CheckCircle2 className="w-2.5 h-2.5 mr-0.5" /> Connected
                   </Badge>
                 )}
+                {isSubmitted && (
+                  <Badge variant="outline" className="text-[9px] px-1.5 py-0 h-4 border-amber-500/40 text-amber-600">
+                    <Shield className="w-2.5 h-2.5 mr-0.5" /> Credentials saved · unverified
+                  </Badge>
+                )}
                 {hasError && (
                   <Badge variant="destructive" className="text-[9px] px-1.5 py-0 h-4">
-                    <XCircle className="w-2.5 h-2.5 mr-0.5" /> Error
+                    <XCircle className="w-2.5 h-2.5 mr-0.5" /> Test failed
                   </Badge>
                 )}
               </div>
@@ -264,7 +281,27 @@ function ToolCard({ tool, onConnect }: { tool: Tool; onConnect: (t: Tool) => voi
                         <ExternalLink className="w-3.5 h-3.5" />
                       </a>
                     </Button>
-                    <Button variant="ghost" size="icon" className="h-7 w-7 text-destructive hover:text-destructive">
+                    <Button
+                      variant="ghost"
+                      size="icon"
+                      className="h-7 w-7"
+                      title="Re-test the provider connection"
+                      disabled={testing}
+                      onClick={() => onTest(tool)}
+                    >
+                      {testing ? (
+                        <div className="w-3.5 h-3.5 border-2 border-current border-t-transparent rounded-full animate-spin" />
+                      ) : (
+                        <TestTube2 className="w-3.5 h-3.5" />
+                      )}
+                    </Button>
+                    <Button
+                      variant="ghost"
+                      size="icon"
+                      className="h-7 w-7 text-destructive hover:text-destructive"
+                      title="Remove the stored connection"
+                      onClick={() => onDisconnect(tool)}
+                    >
                       <XCircle className="w-3.5 h-3.5" />
                     </Button>
                   </div>
@@ -273,10 +310,11 @@ function ToolCard({ tool, onConnect }: { tool: Tool; onConnect: (t: Tool) => voi
                 <Button
                   size="sm"
                   className="h-7 text-xs"
-                  onClick={() => onConnect(tool)}
+                  onClick={() => (isSubmitted ? onTest(tool) : onConnect(tool))}
+                  disabled={testing}
                 >
                   <Plug className="w-3 h-3 mr-1" />
-                  Connect
+                  {isSubmitted ? 'Test' : 'Connect'}
                 </Button>
               )}
             </div>
@@ -435,10 +473,18 @@ export function IntegrationsView() {
       const res = await fetch(`/api/tools?${params}`, {
         headers: { Authorization: `Bearer ${user.token}` },
       });
-      const json = await res.json();
+      const json = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        toast.error('Could not load integrations', {
+          description: json?.error || `HTTP ${res.status}`,
+        });
+        return;
+      }
       if (json.tools) setData(json);
-    } catch {
-      // silent
+    } catch (error) {
+      toast.error('Could not load integrations', {
+        description: error instanceof Error ? error.message : 'Network error',
+      });
     } finally {
       setLoading(false);
     }
@@ -467,10 +513,15 @@ export function IntegrationsView() {
     return tools;
   }, [data?.tools, search, selectedCategory]);
 
+  const [testingToolId, setTestingToolId] = useState<string | null>(null);
+
   const handleConnect = async (toolId: string, credentials: Record<string, string>) => {
-    if (!user?.token) return;
+    if (!user?.token) {
+      toast.error('Your session expired. Please log in again.');
+      return;
+    }
     try {
-      await fetch('/api/tools', {
+      const res = await fetch('/api/tools', {
         method: 'POST',
         headers: {
           Authorization: `Bearer ${user.token}`,
@@ -478,10 +529,77 @@ export function IntegrationsView() {
         },
         body: JSON.stringify({ toolId, credentials }),
       });
+      const json = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        toast.error('Credentials were not saved', { description: json?.error || `HTTP ${res.status}` });
+        return;
+      }
       setConnectTool(null);
-      fetchTools();
-    } catch {
-      // silent
+      toast.success('Credentials stored', {
+        description: 'Unverified until a provider test succeeds.',
+      });
+      void fetchTools();
+    } catch (error) {
+      toast.error('Credentials were not saved', {
+        description: error instanceof Error ? error.message : 'Network error',
+      });
+    }
+  };
+
+  const handleTest = async (tool: Tool) => {
+    if (!user?.token) {
+      toast.error('Your session expired. Please log in again.');
+      return;
+    }
+    setTestingToolId(tool.id);
+    try {
+      const res = await fetch(`/api/tools/${tool.id}`, {
+        method: 'PATCH',
+        headers: {
+          Authorization: `Bearer ${user.token}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({ action: 'test' }),
+      });
+      const json = await res.json().catch(() => ({}));
+      if (json?.verified) {
+        toast.success(`${tool.name} verified by the provider`);
+      } else {
+        toast.error(`${tool.name} is still unverified`, {
+          description: json?.detail || json?.error || `HTTP ${res.status}`,
+        });
+      }
+      void fetchTools();
+    } catch (error) {
+      toast.error('Connection test failed', {
+        description: error instanceof Error ? error.message : 'Network error',
+      });
+    } finally {
+      setTestingToolId(null);
+    }
+  };
+
+  const handleDisconnect = async (tool: Tool) => {
+    if (!user?.token) {
+      toast.error('Your session expired. Please log in again.');
+      return;
+    }
+    try {
+      const res = await fetch(`/api/tools/${tool.id}`, {
+        method: 'DELETE',
+        headers: { Authorization: `Bearer ${user.token}` },
+      });
+      if (!res.ok) {
+        const json = await res.json().catch(() => ({}));
+        toast.error('Disconnect failed', { description: json?.error || `HTTP ${res.status}` });
+        return;
+      }
+      toast.success(`${tool.name} disconnected`);
+      void fetchTools();
+    } catch (error) {
+      toast.error('Disconnect failed', {
+        description: error instanceof Error ? error.message : 'Network error',
+      });
     }
   };
 
@@ -604,7 +722,14 @@ export function IntegrationsView() {
               <div className="space-y-2 max-h-[calc(100vh-320px)] overflow-y-auto pr-1">
                 <AnimatePresence mode="popLayout">
                   {filteredTools.map((tool) => (
-                    <ToolCard key={tool.id} tool={tool} onConnect={setConnectTool} />
+                    <ToolCard
+                      key={tool.id}
+                      tool={tool}
+                      onConnect={setConnectTool}
+                      onTest={handleTest}
+                      onDisconnect={handleDisconnect}
+                      testing={testingToolId === tool.id}
+                    />
                   ))}
                 </AnimatePresence>
                 {filteredTools.length === 0 && (
