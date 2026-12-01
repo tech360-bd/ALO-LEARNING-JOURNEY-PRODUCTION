@@ -5,7 +5,7 @@ import { readLimitedStream } from "@/lib/read-limited-stream.mjs";
 
 export interface OAuthRefreshResult {
   refreshed: boolean;
-  status: "connected" | "expired" | "revoked" | "unavailable" | "error";
+  status: "connected" | "action_required" | "expired" | "revoked" | "unavailable" | "error";
   tokenExpiresAt: string | null;
   detail: string;
 }
@@ -55,19 +55,34 @@ export async function refreshOAuthConnectionToken(params: {
     return { refreshed: false, status: "error", tokenExpiresAt: null, detail: "Could not decrypt stored refresh token." };
   }
 
+  // Provider-specific client authentication, matching the callback exchange:
+  // TikTok names the client_key pair, Pinterest and X require HTTP Basic.
+  const refreshBody = new URLSearchParams({
+    grant_type: "refresh_token",
+    refresh_token: refreshToken,
+  });
+  const refreshHeaders: Record<string, string> = {
+    "Content-Type": "application/x-www-form-urlencoded",
+    Accept: "application/json",
+  };
+  if (provider.slug === "tiktok") {
+    refreshBody.set("client_key", clientId);
+    refreshBody.set("client_secret", clientSecret);
+  } else if (provider.slug === "pinterest" || provider.slug === "x") {
+    refreshHeaders.Authorization = `Basic ${Buffer.from(`${clientId}:${clientSecret}`).toString("base64")}`;
+  } else {
+    refreshBody.set("client_id", clientId);
+    refreshBody.set("client_secret", clientSecret);
+  }
+
   let res: Response;
   try {
     res = await fetch(provider.tokenUrl, {
       method: "POST",
       signal: AbortSignal.timeout(15_000),
       redirect: "error",
-      headers: { "Content-Type": "application/x-www-form-urlencoded", Accept: "application/json" },
-      body: new URLSearchParams({
-        grant_type: "refresh_token",
-        refresh_token: refreshToken,
-        client_id: clientId,
-        client_secret: clientSecret,
-      }),
+      headers: refreshHeaders,
+      body: refreshBody,
     });
   } catch (err) {
     return {
@@ -140,10 +155,14 @@ export async function refreshOAuthConnectionToken(params: {
 
   const expiresIn = typeof parsed.expires_in === "number" ? parsed.expires_in : 3600;
   const expiresAt = new Date(Date.now() + Math.max(60, expiresIn) * 1000);
+  // A refresh proves the credential is live; it does not prove that provider
+  // identity, resource selection and required scopes were ever verified. Keep
+  // an unverified connection at action_required instead of promoting it.
+  const nextStatus = integration.status === "connected" ? "connected" : "action_required";
   await db.integration.update({
     where: { id: integration.id },
     data: {
-      status: "connected",
+      status: nextStatus,
       tokenExpiresAt: expiresAt,
       lastValidatedAt: new Date(),
       refreshSupported: true,
@@ -152,7 +171,7 @@ export async function refreshOAuthConnectionToken(params: {
 
   return {
     refreshed: true,
-    status: "connected",
+    status: nextStatus,
     tokenExpiresAt: expiresAt.toISOString(),
     detail: "OAuth access token refreshed and rotated in encrypted vault.",
   };

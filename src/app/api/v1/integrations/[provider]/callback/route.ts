@@ -20,6 +20,8 @@ import { encryptSecret, maskSecret } from '@/lib/vault';
 import { emitEvent } from '@/lib/events';
 import { validateShopifyShopDomain } from '@/lib/provider-http';
 import { readLimitedStream } from '@/lib/read-limited-stream.mjs';
+import { missingCoreScopes, verifyProviderGrant } from '@/lib/social/scope-verification';
+import { isEngineOrConnectionError } from '@/lib/db-fallback-policy.mjs';
 
 export const dynamic = 'force-dynamic';
 
@@ -28,7 +30,8 @@ function buildCallbackRedirect(request: NextRequest, relativeTarget: string): Ne
   let origin: string | null = null;
   if (configured) {
     try {
-      origin = new URL(configured).origin;
+      const parsed = new URL(configured);
+      if (parsed.protocol === 'https:' || process.env.NODE_ENV !== 'production') origin = parsed.origin;
     } catch {
       origin = null;
     }
@@ -39,7 +42,52 @@ function buildCallbackRedirect(request: NextRequest, relativeTarget: string): Ne
   return res;
 }
 
+function popupCompletion(provider: string, stateId: string, status = 'authorization_returned'): NextResponse | null {
+  const configured = (process.env.NEXT_PUBLIC_SITE_URL || process.env.NEXT_PUBLIC_APP_URL || '').trim();
+  let origin: string;
+  try {
+    const parsed = new URL(configured);
+    if (process.env.NODE_ENV === 'production' && parsed.protocol !== 'https:') return null;
+    origin = parsed.origin;
+  } catch {
+    return null;
+  }
+  const data = JSON.stringify({ type: 'alo-oauth-complete', provider, state_id: stateId, status }).replace(/</g, '\\u003c');
+  const html = `<!doctype html><html><head><meta charset="utf-8"><title>Authorization ${status}</title></head><body><p>Authorization ${status}. Account and permissions still require verification. You may close this window.</p><script>if(window.opener){window.opener.postMessage(${data},${JSON.stringify(origin)});setTimeout(()=>window.close(),150);}</script></body></html>`;
+  const response = new NextResponse(html, { headers: { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store', 'Content-Security-Policy': `default-src 'none'; script-src 'unsafe-inline'; style-src 'none'; base-uri 'none'; frame-ancestors 'none'`, 'X-Content-Type-Options': 'nosniff', 'Referrer-Policy': 'no-referrer' } });
+  return response;
+}
+
+/**
+ * Datastore outages are reported as such. Without this, an unreachable database
+ * surfaced as an opaque 500 and the administrator was told nothing actionable
+ * after granting consent at the provider.
+ */
 export async function GET(request: NextRequest, { params }: { params: Promise<{ provider: string }> }) {
+  try {
+    return await handleCallback(request, params);
+  } catch (error) {
+    if (isEngineOrConnectionError(error)) {
+      console.error('[integrations:callback] datastore unavailable during OAuth callback');
+      const res = NextResponse.json(
+        {
+          error: 'datastore_unavailable',
+          message:
+            'The OAuth callback could not be completed because the application database is unreachable. No connection state was changed.',
+        },
+        { status: 503, headers: { 'Cache-Control': 'no-store' } },
+      );
+      return res;
+    }
+    console.error('[integrations:callback] unexpected failure', error instanceof Error ? error.message : String(error));
+    return NextResponse.json(
+      { error: 'callback_failed', message: 'The OAuth callback failed unexpectedly. No connection is active.' },
+      { status: 500, headers: { 'Cache-Control': 'no-store' } },
+    );
+  }
+}
+
+async function handleCallback(request: NextRequest, params: Promise<{ provider: string }>): Promise<NextResponse> {
   const { provider: providerSlug } = await params;
   const redirectBase = '/dashboard?view=integrations';
   const safeProvider = encodeURIComponent(providerSlug);
@@ -54,12 +102,20 @@ export async function GET(request: NextRequest, { params }: { params: Promise<{ 
   const error = url.searchParams.get('error');
   const errorDesc = url.searchParams.get('error_description');
 
-  // User denied consent on the provider's page
+  // User denied consent. Consume only a matching, live state and return a
+  // state-correlated cancellation message to the popup opener.
   if (error) {
-    return buildCallbackRedirect(
-      request,
-      `${redirectBase}&provider=${safeProvider}&error=${encodeURIComponent(error)}&desc=${encodeURIComponent((errorDesc || '').slice(0, 200))}`
-    );
+    if (state) {
+      const cancelledState = await db.oAuthState.findUnique({ where: { state } });
+      if (cancelledState && cancelledState.provider === providerSlug && !cancelledState.consumed && cancelledState.expiresAt.getTime() >= Date.now()) {
+        const consumed = await db.oAuthState.updateMany({
+          where: { id: cancelledState.id, consumed: false, expiresAt: { gt: new Date() } },
+          data: { consumed: true },
+        });
+        if (consumed.count === 1) return popupCompletion(providerSlug, cancelledState.id, 'cancelled') ?? buildCallbackRedirect(request, `${redirectBase}&provider=${safeProvider}&error=cancelled`);
+      }
+    }
+    return buildCallbackRedirect(request, `${redirectBase}&provider=${safeProvider}&error=${encodeURIComponent(error)}&desc=${encodeURIComponent((errorDesc || '').slice(0, 200))}`);
   }
   if (!code || !state) {
     return buildCallbackRedirect(request, `${redirectBase}&provider=${safeProvider}&error=missing_params`);
@@ -112,22 +168,37 @@ export async function GET(request: NextRequest, { params }: { params: Promise<{ 
     }
   }
 
-  // Exchange code → tokens (server-to-server; PKCE verifier only sent here)
+  // Provider-specific confidential-client exchange. Tokens remain server-side.
+  // TikTok uses client_key, Pinterest/X use HTTP Basic, while Google/Meta/
+  // LinkedIn use form credentials. This avoids a single incorrect protocol.
+  const redirectUri = oauthState.redirectUri || getCallbackUrl(providerSlug);
+  const tokenBody = new URLSearchParams({
+    grant_type: 'authorization_code',
+    code,
+    redirect_uri: redirectUri,
+    ...(provider.supportsPkce ? { code_verifier: oauthState.codeVerifier } : {}),
+  });
+  const tokenHeaders: Record<string, string> = {
+    'Content-Type': 'application/x-www-form-urlencoded', Accept: 'application/json',
+  };
+  if (providerSlug === 'tiktok') {
+    tokenBody.set('client_key', clientId);
+    tokenBody.set('client_secret', clientSecret);
+  } else if (providerSlug === 'pinterest' || providerSlug === 'x') {
+    tokenHeaders.Authorization = `Basic ${Buffer.from(`${clientId}:${clientSecret}`).toString('base64')}`;
+  } else {
+    tokenBody.set('client_id', clientId);
+    tokenBody.set('client_secret', clientSecret);
+  }
+
   let tokenRes: Response;
   try {
     tokenRes = await fetch(tokenUrl, {
       method: 'POST',
       signal: AbortSignal.timeout(15_000),
       redirect: 'error',
-      headers: { 'Content-Type': 'application/x-www-form-urlencoded', Accept: 'application/json' },
-      body: new URLSearchParams({
-        grant_type: 'authorization_code',
-        code,
-        redirect_uri: oauthState.redirectUri || getCallbackUrl(providerSlug),
-        client_id: clientId,
-        client_secret: clientSecret,
-        ...(provider.supportsPkce ? { code_verifier: oauthState.codeVerifier } : {}),
-      }),
+      headers: tokenHeaders,
+      body: tokenBody,
     });
   } catch (err) {
     console.error(`[integrations:${providerSlug}] token exchange network error`, err instanceof Error ? err.message : String(err));
@@ -160,13 +231,24 @@ export async function GET(request: NextRequest, { params }: { params: Promise<{ 
   const accessToken = typeof tokens.access_token === 'string' ? tokens.access_token : '';
   const refreshToken = typeof tokens.refresh_token === 'string' ? tokens.refresh_token : undefined;
   const expiresIn = typeof tokens.expires_in === 'number' ? tokens.expires_in : undefined;
-  const grantedScopes: string[] = typeof tokens.scope === 'string'
-    ? tokens.scope.split(/[\s,]+/).filter(Boolean)
-    : provider.scopes;
 
   if (!accessToken) {
     return buildCallbackRedirect(request, `${redirectBase}&provider=${safeProvider}&error=no_access_token`);
   }
+
+  // Requested scopes are not evidence of granted scopes. Ask the provider what
+  // it actually granted (and who the token belongs to) before writing any of it.
+  const verification = await verifyProviderGrant({
+    provider: providerSlug,
+    accessToken,
+    tokenScope: tokens.scope,
+  });
+  const grantedScopes: string[] = verification.scopes ?? [];
+  const missingScopes = missingCoreScopes(providerSlug, grantedScopes);
+  // Authorisation alone never means "connected": the administrator still has to
+  // select and verify a provider resource. Missing core permissions stay
+  // action_required so the dashboard can say so honestly.
+  const nextStatus = 'action_required';
 
   // Encrypt + persist secrets
   const integration = await db.integration.findFirst({
@@ -197,7 +279,10 @@ export async function GET(request: NextRequest, { params }: { params: Promise<{ 
     db.integration.update({
       where: { id: integration.id },
       data: {
-        status: 'connected',
+        // Authorization-code exchange only proves token issuance. Provider
+        // identity, resource selection, and permission verification remain
+        // outstanding until the administrator confirms a resource.
+        status: nextStatus,
         authMethod: 'oauth',
         grantedScopes: JSON.stringify(grantedScopes),
         tokenExpiresAt: expiresIn ? new Date(Date.now() + expiresIn * 1000) : null,
@@ -212,7 +297,9 @@ export async function GET(request: NextRequest, { params }: { params: Promise<{ 
         integrationId: integration.id,
         action: 'callback',
         outcome: 'success',
-        message: `oauth completed; scopes=${grantedScopes.length}`,
+        message: `authorization code exchanged; confirmed_scopes=${grantedScopes.length} via ${verification.source}; missing_core_scopes=${missingScopes.length}; identity=${
+          verification.identity?.id ? 'confirmed' : 'unconfirmed'
+        }; resource selection required`,
         actorUserId: oauthState.userId,
         source: 'api',
       },
@@ -226,8 +313,14 @@ export async function GET(request: NextRequest, { params }: { params: Promise<{ 
     userId: oauthState.userId,
     resource: 'integration',
     resourceId: integration.id,
-    metadata: { provider: providerSlug, scopes: grantedScopes },
+    metadata: {
+      provider: providerSlug,
+      scopes: grantedScopes,
+      scope_source: verification.source,
+      missing_core_scopes: missingScopes,
+      resource_selection_required: true,
+    },
   });
 
-  return buildCallbackRedirect(request, `${redirectBase}&provider=${safeProvider}&status=connected`);
+  return popupCompletion(providerSlug, oauthState.id) ?? buildCallbackRedirect(request, `${redirectBase}&provider=${safeProvider}&status=authorization_returned`);
 }

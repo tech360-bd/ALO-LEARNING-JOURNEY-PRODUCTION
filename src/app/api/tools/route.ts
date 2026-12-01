@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { db } from '@/lib/db';
 import { verifyToken } from '@/lib/auth';
+import { encryptSecret } from '@/lib/vault';
 
 export async function GET(req: NextRequest) {
   try {
@@ -50,7 +51,8 @@ export async function GET(req: NextRequest) {
       orderBy: { toolNumber: 'asc' },
     });
 
-    // Enrich with connection status
+    // Enrich with connection status. `active` is only ever set by a successful
+    // provider test, so anything else is surfaced with its stored status.
     const enriched = tools.map((tool) => {
       const conn = tool.connections[0];
       return {
@@ -144,23 +146,34 @@ export async function POST(req: NextRequest) {
       }
     }
 
-    // Upsert connection
+    // Store the credentials, but do NOT claim the tool is connected. Nothing in
+    // this request contacts the provider, so the only truthful state is
+    // `credentials_submitted`. Activation requires a successful provider call
+    // (see PATCH ?action=test below, which performs one).
+    // Credentials are encrypted at rest; the vault fails closed in production.
+    const encryptedCredentials: Record<string, string> = {};
+    for (const [key, value] of Object.entries((credentials || {}) as Record<string, unknown>)) {
+      if (typeof value === 'string' && value.length > 0) {
+        encryptedCredentials[key] = encryptSecret(value).ciphertext;
+      }
+    }
+
     const connection = await db.toolConnection.upsert({
       where: { companyId_toolId: { companyId, toolId } },
       create: {
         companyId,
         toolId,
-        status: 'active',
-        connectedAt: new Date(),
-        credentials: JSON.stringify(credentials || {}),
+        status: 'credentials_submitted',
+        connectedAt: null,
+        credentials: JSON.stringify(encryptedCredentials),
         config: JSON.stringify(config || {}),
         webhooks: '[]',
         scopes: '[]',
       },
       update: {
-        status: 'active',
-        connectedAt: new Date(),
-        credentials: JSON.stringify(credentials || {}),
+        status: 'credentials_submitted',
+        connectedAt: null,
+        credentials: JSON.stringify(encryptedCredentials),
         config: JSON.stringify(config || {}),
         lastError: null,
       },
@@ -184,7 +197,14 @@ export async function POST(req: NextRequest) {
       await db.$transaction(updates.slice(i, i + 200));
     }
 
-    return NextResponse.json({ connection, success: true });
+    return NextResponse.json({
+      connection,
+      success: true,
+      // Explicit contract for the UI: stored != connected.
+      connection_state: 'credentials_submitted',
+      verified: false,
+      next_step: 'Run the connection test; the tool becomes active only after the provider accepts the credentials.',
+    });
   } catch {
     return NextResponse.json({ error: 'Internal server error' }, { status: 500 });
   }

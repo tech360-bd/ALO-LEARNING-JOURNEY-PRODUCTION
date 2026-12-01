@@ -31,12 +31,13 @@ export async function GET(request: NextRequest) {
   });
 
   // Enrich with user info
+  type AgentUser = { id: string; email: string | null; name: string | null; avatar: string | null };
   const userIds = statuses.map((s) => s.userId);
-  const users = await db.user.findMany({
+  const users: AgentUser[] = await db.user.findMany({
     where: { id: { in: userIds } },
     select: { id: true, email: true, name: true, avatar: true },
   });
-  const userMap = new Map(users.map((u) => [u.id, u]));
+  const userMap = new Map<string, AgentUser>(users.map((u) => [u.id, u]));
 
   const companyUsers = await db.companyUser.findMany({
     where: { companyId: ctx.companyId, userId: { in: userIds } },

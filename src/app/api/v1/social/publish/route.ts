@@ -22,12 +22,18 @@ export async function POST(request: NextRequest) {
   if (!content) return notFound('content not found');
 
   if (!isPostizConfigured()) {
-    const simulated = await publishPost({ contentId: content.id, text: content.body || content.title, platforms: body.platforms });
+    // Persist a local schedule without implying a provider request was made.
     await db.content.update({
       where: { id: content.id },
       data: { status: 'scheduled', scheduledAt: body.scheduledAt ? new Date(body.scheduledAt) : new Date() },
     });
-    return ok({ contentId: content.id, status: 'scheduled', simulated: true, warning: simulated.error });
+    return ok({
+      contentId: content.id,
+      status: 'scheduled_local',
+      providerStatus: 'not_configured',
+      published: false,
+      warning: 'Saved locally only. No external provider was contacted; configure Postiz before claiming publication.',
+    });
   }
 
   const claimed = await claimContentForPublish(db, content, new Date(), undefined, ['draft', 'scheduled']);

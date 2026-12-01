@@ -1,7 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { db } from '@/lib/db';
 import { verifyToken } from '@/lib/auth';
-import { encryptSecret } from '@/lib/vault';
 
 const PLATFORMS = ['Facebook', 'Instagram', 'LinkedIn', 'X', 'YouTube', 'TikTok', 'Pinterest', 'Telegram'];
 
@@ -74,53 +73,18 @@ export async function GET(req: NextRequest) {
 }
 
 export async function POST(req: NextRequest) {
-  try {
-    const token = req.headers.get('Authorization')?.replace('Bearer ', '');
-    if (!token) return NextResponse.json({ error: 'No token' }, { status: 401 });
-    const payload = await verifyToken(token);
-    if (!payload) return NextResponse.json({ error: 'Invalid token' }, { status: 401 });
+  const token = req.headers.get('Authorization')?.replace('Bearer ', '');
+  if (!token) return NextResponse.json({ error: 'No token' }, { status: 401 });
+  const payload = await verifyToken(token);
+  if (!payload) return NextResponse.json({ error: 'Invalid token' }, { status: 401 });
 
-    const body = (await req.json().catch(() => null)) as {
-      platform?: unknown;
-      accountName?: unknown;
-      accountHandle?: unknown;
-      accessToken?: unknown;
-      scopes?: unknown;
-    } | null;
-    const platform = typeof body?.platform === 'string' ? body.platform.trim() : '';
-    const accessToken = typeof body?.accessToken === 'string' ? body.accessToken.trim() : '';
-    const accountName = typeof body?.accountName === 'string' ? body.accountName.trim().slice(0, 120) : '';
-    const accountHandle = typeof body?.accountHandle === 'string' ? body.accountHandle.trim().slice(0, 120) : undefined;
-    const scopes = Array.isArray(body?.scopes)
-      ? body.scopes.filter((s): s is string => typeof s === 'string').slice(0, 30)
-      : [];
-
-    if (!platform || !PLATFORMS.includes(platform)) {
-      return NextResponse.json({ error: 'Supported platform is required' }, { status: 400 });
-    }
-    if (accessToken.length < 8) {
-      return NextResponse.json({ error: 'Valid access token (min 8 chars) is required' }, { status: 400 });
-    }
-
-    const encrypted = encryptSecret(accessToken).ciphertext;
-
-    const account = await db.socialAccount.create({
-      data: {
-        platform,
-        accountName: accountName || `My ${platform}`,
-        accountHandle,
-        accessToken: encrypted,
-        scopes: JSON.stringify(scopes),
-        status: 'active',
-        lastSyncedAt: new Date(),
-        companyId: payload.companyId,
-      },
-    });
-
-    return NextResponse.json({ account: serializeAccount(account) });
-  } catch {
-    return NextResponse.json({ error: 'Internal server error' }, { status: 500 });
-  }
+  // Legacy endpoint accepted a user-supplied token and immediately labelled it
+  // active without contacting the provider. Do not preserve that false-success
+  // behavior; all new connections must go through the server-side OAuth flow.
+  return NextResponse.json({
+    error: 'oauth_required',
+    message: 'Manual token connections are disabled. Start authorization through /api/v1/integrations/{provider}/authorize.',
+  }, { status: 410 });
 }
 
 export async function DELETE(req: NextRequest) {

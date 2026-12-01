@@ -169,7 +169,19 @@ export const PROVIDERS: Record<string, ProviderDefinition> = {
     authMethod: 'oauth',
     authorizeUrl: 'https://www.linkedin.com/oauth/v2/authorization',
     tokenUrl: 'https://www.linkedin.com/oauth/v2/accessToken',
-    scopes: ['r_liteprofile', 'r_organization_social', 'rw_organization_admin', 'r_ads', 'r_organization_social'],
+    // Community Management API scopes. `r_liteprofile` is retired by LinkedIn
+    // (it now requires `openid profile` via Sign In with LinkedIn), and
+    // `w_organization_social` is what actually permits organization posting —
+    // requesting a scope the app is not approved for fails the whole consent
+    // screen, so the publish scope must be present and approved.
+    scopes: [
+      'openid',
+      'profile',
+      'email',
+      'w_organization_social',
+      'r_organization_social',
+      'rw_organization_admin',
+    ],
     supportsPkce: true,
     clientIdEnv: 'LINKEDIN_CLIENT_ID',
     clientSecretEnv: 'LINKEDIN_CLIENT_SECRET',
@@ -185,7 +197,9 @@ export const PROVIDERS: Record<string, ProviderDefinition> = {
     authMethod: 'oauth',
     authorizeUrl: 'https://twitter.com/i/oauth2/authorize',
     tokenUrl: 'https://api.twitter.com/2/oauth2/token',
-    scopes: ['tweet.read', 'users.read', 'offline.access'],
+    // `tweet.write` is required to publish; without it the connection can only
+    // read. `offline.access` is what makes a refresh token possible.
+    scopes: ['tweet.read', 'tweet.write', 'users.read', 'offline.access'],
     supportsPkce: true,
     clientIdEnv: 'X_CLIENT_ID',
     clientSecretEnv: 'X_CLIENT_SECRET',

@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useState } from "react";
+import { useRouter } from "next/navigation";
 import { SectionHeader, StatusPill } from "./primitives";
 import { Card } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
@@ -19,9 +20,26 @@ interface Conn {
   lastSyncAt: string | null;
 }
 
+interface PlatformEntry {
+  id: string;
+  name: string;
+  bn: string;
+  icon: string;
+  bgColor: string;
+  scopes: string[];
+  mediaSizes: { label: string; w: number; h: number }[];
+  connection: Conn | null;
+  provider_slug: string | null;
+  /** Canonical Integration status — the only evidence of connectivity. */
+  provider_status: string;
+  provider_verified: boolean;
+  oauth_supported: boolean;
+}
+
 export default function SocialView() {
   const { toast } = useToast();
-  const [list, setList] = useState<{ connection: Conn | null }[]>([]);
+  const router = useRouter();
+  const [list, setList] = useState<PlatformEntry[]>([]);
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState<string | null>(null);
 
@@ -35,24 +53,12 @@ export default function SocialView() {
     load();
   }, []);
 
-  const act = async (platform: string, action: "connect" | "disconnect") => {
-    setBusy(platform);
-    try {
-      const res = await fetch("/api/social", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ platform, action }),
-      });
-      const data = await res.json();
-      toast({
-        title: action === "connect" ? "OAuth শুরু" : "সংযোগ বিচ্ছিন্ন",
-        description: `${platform} → ${data.status}`,
-        variant: data.status === "external_setup_required" ? "destructive" : "default",
-      });
-      load();
-    } finally {
-      setBusy(null);
-    }
+  /**
+   * This view no longer performs connection changes. It points operators at the
+   * canonical OAuth flow and reports the real Integration status.
+   */
+  const openCanonicalFlow = () => {
+    router.push("/dashboard?view=social-accounts");
   };
 
   return (
@@ -74,8 +80,10 @@ export default function SocialView() {
           ? Array.from({ length: 11 }).map((_, i) => (
               <Card key={i} className="h-44 animate-pulse bg-muted/40" />
             ))
-          : list.map((item, i) => {
-              const p = PLATFORMS[i];
+          : list.map((item) => {
+              // `list` already carries the platform definitions merged with the
+              // tenant's provider state; do not re-index the static array.
+              const p: PlatformEntry = item;
               const c = item.connection;
               return (
                 <Card key={p.id} className="p-4 flex flex-col">
@@ -87,7 +95,7 @@ export default function SocialView() {
                         <p className="text-[11px] text-muted-foreground">{p.bn}</p>
                       </div>
                     </div>
-                    <StatusPill status={c?.status ?? "not_connected"} />
+                    <StatusPill status={p.provider_verified ? "connected" : p.provider_status} />
                   </div>
 
                   {c && (
@@ -120,29 +128,32 @@ export default function SocialView() {
                     </div>
                   </div>
 
-                  <div className="mt-auto flex gap-2">
-                    {c?.status === "connected" ? (
-                      <Button
-                        size="sm"
-                        variant="outline"
-                        className="flex-1 h-8 text-xs"
-                        onClick={() => act(p.id, "disconnect")}
-                        disabled={busy === p.id}
-                      >
-                        {busy === p.id ? <Loader2 className="h-3 w-3 mr-1 animate-spin" /> : <Unlink className="h-3 w-3 mr-1" />}
-                        Disconnect
-                      </Button>
-                    ) : (
-                      <Button
-                        size="sm"
-                        className="flex-1 h-8 text-xs bg-amber-500 hover:bg-amber-600"
-                        onClick={() => act(p.id, "connect")}
-                        disabled={busy === p.id}
-                      >
-                        {busy === p.id ? <Loader2 className="h-3 w-3 mr-1 animate-spin" /> : <Link2 className="h-3 w-3 mr-1" />}
-                        Connect via OAuth
-                      </Button>
-                    )}
+                  <div className="mt-auto space-y-1.5">
+                    <p className="text-[10px] text-muted-foreground">
+                      {p.provider_verified
+                        ? "Provider-verified connection"
+                        : p.provider_status === "not_connected"
+                          ? "Not connected"
+                          : `Integration status: ${p.provider_status.replace(/_/g, " ")}`}
+                    </p>
+                    <Button
+                      size="sm"
+                      className="w-full h-8 text-xs bg-amber-500 hover:bg-amber-600"
+                      onClick={openCanonicalFlow}
+                      disabled={!p.oauth_supported}
+                    >
+                      {p.oauth_supported ? (
+                        <>
+                          <Link2 className="h-3 w-3 mr-1" />
+                          Open OAuth connection
+                        </>
+                      ) : (
+                        <>
+                          <Unlink className="h-3 w-3 mr-1" />
+                          No OAuth available
+                        </>
+                      )}
+                    </Button>
                   </div>
 
                   {/* Media sizes */}

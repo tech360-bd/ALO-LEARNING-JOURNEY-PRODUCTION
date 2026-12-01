@@ -51,7 +51,9 @@ export async function GET(request: NextRequest) {
       scopes: a.scopes ? JSON.parse(a.scopes) : [],
       lastSyncedAt: a.lastSyncedAt?.toISOString() || null,
     })),
-    publishingStatus: postizConfigured ? 'live' : 'simulation',
+    // Never advertise publishing as 'live' (or 'simulation') from configuration
+    // alone. Without Postiz the route only stores a local schedule.
+    publishingStatus: postizConfigured ? 'configured_unverified' : 'not_configured',
     warning: postizConfigured
       ? null
       : 'Postiz not configured. POST /api/v1/social/publish will mark content as scheduled locally only — no real publish. Set POSTIZ_BASE_URL + POSTIZ_API_KEY + POSTIZ_WORKSPACE_ID in .env.',
