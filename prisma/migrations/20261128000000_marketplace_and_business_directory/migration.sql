@@ -95,7 +95,7 @@ CREATE TABLE `MarketplaceConnection` (
     `lastTestOutcome` VARCHAR(191) NULL,
     `lastTestError`   TEXT NULL,
     `errorLog`        TEXT NOT NULL DEFAULT ('[]'),
-    `retryConfig`     TEXT NOT NULL DEFAULT '{}',
+    `retryConfig`     TEXT NOT NULL DEFAULT ('{}'),
     `lastHealthCheck` DATETIME(3) NULL,
     `healthStatus`    VARCHAR(191) NOT NULL DEFAULT 'unknown',
     `createdBy`       VARCHAR(191) NULL,

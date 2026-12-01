@@ -4291,8 +4291,12 @@ model MarketplaceConnection {
   lastTestError   String?  @db.Text
   // Error log (JSON array of {ts, stage, message}; capped in app code)
   errorLog        String   @default(dbgenerated("(_utf8mb4\\'[]\\')")) @db.Text
-  // Retry config (JSON: {max, backoffMs, attempts}); default applied in app
-  retryConfig     String   @default("{}") @db.Text
+  // Retry config (JSON: {max, backoffMs, attempts}).
+  // Expression default, matching the migration and the other JSON TEXT columns:
+  // a bare string default on TEXT is rejected by MySQL (error 1101), and MySQL 8
+  // introspects the expression form back as (_utf8mb4'{}') — the dbgenerated()
+  // spelling below is what keeps `prisma migrate diff` free of drift.
+  retryConfig     String   @default(dbgenerated("(_utf8mb4\\'{}\\')")) @db.Text
   // Health monitoring
   lastHealthCheck DateTime?
   healthStatus    String   @default("unknown") // healthy | degraded | down | unknown
