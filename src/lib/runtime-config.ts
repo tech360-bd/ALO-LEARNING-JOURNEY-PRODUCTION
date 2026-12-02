@@ -103,7 +103,8 @@ export const CONFIG_FIELDS: readonly ConfigField[] = [
   // ── Security / runtime ──────────────────────────────────────────────────
   { name: "ADMIN_EMAIL", label: "Administrator email", kind: "string", group: "Security", restartRequired: true, help: "The single owner account." },
   { name: "ADMIN_OTP_REQUIRED", label: "Require SMS OTP at login", kind: "boolean", group: "Security", default: "false", restartRequired: true, help: "false = password-only sign-in (owner decision)." },
-  { name: "ADMIN_PASSWORD_HASH", label: "Administrator password hash", kind: "secret", group: "Security", restartRequired: true, help: "Generate with scripts/hash-admin-password.mjs. Stored encrypted." },
+  { name: "ADMIN_PASSWORD", label: "Administrator password (plaintext)", kind: "secret", group: "Security", restartRequired: true, help: "Simplest path: one env var, no hashing. Takes precedence over ADMIN_PASSWORD_HASH. Compared with timingSafeEqual." },
+  { name: "ADMIN_PASSWORD_HASH", label: "Administrator password hash (legacy)", kind: "secret", group: "Security", restartRequired: true, help: "Legacy scrypt form; fallback when ADMIN_PASSWORD is not set. Prefer ADMIN_PASSWORD. Generate with scripts/hash-admin-password.mjs." },
   { name: "DATABASE_URL", label: "MySQL connection URL", kind: "secret", group: "Runtime", restartRequired: true, help: "mysql://user:pass@host:3306/db — changing it needs a restart." },
   { name: "NEXTAUTH_SECRET", label: "Session signing secret", kind: "secret", group: "Runtime", restartRequired: true, help: "Changing it signs every admin out." },
   { name: "VAULT_MASTER_KEY", label: "Vault master key", kind: "secret", group: "Runtime", restartRequired: true, help: "32-byte base64. Rotating it requires re-encrypting stored secrets." },

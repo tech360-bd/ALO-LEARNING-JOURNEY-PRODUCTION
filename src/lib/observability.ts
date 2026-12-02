@@ -16,7 +16,8 @@ export interface LogContext {
 
 const REDACT_KEYS = new Set([
   'password', 'token', 'secret', 'apiKey', 'authorization', 'cookie',
-  'NEXTAUTH_SECRET', 'ALO_ADMIN_PASSWORD_HASH', 'LIPSYNC_SERVICE_URL',
+  'NEXTAUTH_SECRET', 'ADMIN_PASSWORD', 'ADMIN_PASSWORD_HASH', 'ALO_ADMIN_PASSWORD_HASH',
+  'LIPSYNC_SERVICE_URL',
 ]);
 
 function redact(obj: Record<string, unknown>): Record<string, unknown> {

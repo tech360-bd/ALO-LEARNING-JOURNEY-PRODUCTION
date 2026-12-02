@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server";
 import {
+  adminPasswordConfigured,
   adminPasswordHashStatus,
   isAdminAuthenticationConfigured,
   isAdminOtpDeliveryConfigured,
@@ -16,7 +17,7 @@ export async function GET() {
     loggedMisconfig = true;
     const hashState = adminPasswordHashStatus().state;
     console.error(
-      `[auth/config] Admin authentication not ready (hashState=${hashState}, otpRequired=${isAdminOtpRequired()}, otpDelivery=${isAdminOtpDeliveryConfigured()}).`
+      `[auth/config] Admin authentication not ready (password=${adminPasswordConfigured() ? "set" : "missing"}, hashState=${hashState}, otpRequired=${isAdminOtpRequired()}, otpDelivery=${isAdminOtpDeliveryConfigured()}).`
     );
   }
 

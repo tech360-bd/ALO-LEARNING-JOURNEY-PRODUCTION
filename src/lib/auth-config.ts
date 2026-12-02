@@ -59,6 +59,26 @@ export function adminPasswordHashConfigured(): boolean {
   return adminPasswordHashStatus().state === "ok";
 }
 
+/**
+ * True when the environment carries a plaintext `ADMIN_PASSWORD`.
+ *
+ * This is the simpler alternative to the scrypt `ADMIN_PASSWORD_HASH` / bcrypt
+ * `ALO_ADMIN_PASSWORD_HASH` pair: the operator sets one environment variable
+ * and no out-of-band hashing step is needed. The plaintext value is compared
+ * with `timingSafeEqual` (see `admin-password.ts`), so it is no more exposed to
+ * timing attacks than the hash form. Choose whichever form your secret manager
+ * makes easy — exactly one of `ADMIN_PASSWORD` / `ADMIN_PASSWORD_HASH` /
+ * `ALO_ADMIN_PASSWORD_HASH` is required.
+ */
+export function adminPasswordConfigured(): boolean {
+  return (process.env.ADMIN_PASSWORD ?? "").trim().length > 0;
+}
+
+/** True when *any* administrator password form is configured. */
+export function isAdminPasswordReady(): boolean {
+  return adminPasswordConfigured() || adminPasswordHashConfigured();
+}
+
 export function isAdminOtpRequired(): boolean {
   if (process.env.ADMIN_OTP_REQUIRED === "false") return false;
   return process.env.NODE_ENV === "production" || process.env.ADMIN_OTP_REQUIRED === "true";
@@ -84,7 +104,7 @@ export function isAdminAuthenticationConfigured(): boolean {
   const passwordAuthenticationReady = Boolean(
     process.env.NEXTAUTH_SECRET &&
       process.env.ADMIN_EMAIL?.trim() &&
-      adminPasswordHashConfigured()
+      isAdminPasswordReady()
   );
   return passwordAuthenticationReady && (!isAdminOtpRequired() || isAdminOtpDeliveryConfigured());
 }
