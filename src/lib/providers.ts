@@ -42,7 +42,10 @@ export type ResourceDiscoverer =
   | 'stripe_account'
   | 'hubspot_account'
   | 'mailchimp_audiences'
-  | 'sendgrid_sender_identities';
+  | 'sendgrid_sender_identities'
+  | 'apilayer_account'
+  | 'infobip_senders'
+  | 'livekit_rooms';
 
 export interface ProviderDefinition {
   /** Canonical slug used in URLs and stored in DB */
@@ -374,6 +377,115 @@ export const PROVIDERS: Record<string, ProviderDefinition> = {
         required: true,
         helpText: 'Generate at Settings → API Keys. Use a Restricted key with mail.send + sender_identities.read scopes.',
         placeholder: 'SG.xxxxxxxxxxxxxxxxxxxxxxxx.xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx',
+      },
+    ],
+  },
+
+  // ─── APILAYER (manual API key — REST proxy, Master Integration Plan Phase 1) ─
+  // APILayer is an APILayer.com (now AbstractAPI) REST marketplace. The ALO
+  // integration is a server-side proxy: ALO stores the operator's APILayer key,
+  // and the discoverer lists the account's subscription/products so the operator
+  // can pick which APILayer endpoints to route through ALO. No sidecar infra.
+  apilayer: {
+    slug: 'apilayer',
+    label: 'APILayer / AbstractAPI (REST proxy)',
+    category: 'marketplace',
+    authMethod: 'manual',
+    scopes: [],
+    supportsPkce: false,
+    discoverer: 'apilayer_account',
+    docsUrl: 'https://app.abstractapi.com/api/',
+    manualFields: [
+      {
+        name: 'api_key',
+        label: 'APILayer / AbstractAPI Key',
+        secret: true,
+        required: true,
+        helpText:
+          'Create at app.abstractapi.com → Dashboard → API Keys. Used as the api_key query parameter on every APILayer endpoint.',
+        placeholder: 'a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4',
+      },
+    ],
+  },
+
+  // ─── INFOBIP (manual API key — SMS/omni channel, Master Integration Plan Phase 1) ─
+  // Infobip is a comms SaaS (SMS, voice, email, WhatsApp, RCS). ALO stores the
+  // operator's API key + base URL; the discoverer lists sender IDs / registered
+  // numbers so the operator can pick the outbound identity. Inbound delivery
+  // reports are received via webhook (configured separately). No sidecar infra.
+  infobip: {
+    slug: 'infobip',
+    label: 'Infobip (SMS / Omni-channel)',
+    category: 'email',
+    authMethod: 'manual',
+    scopes: [],
+    supportsPkce: false,
+    discoverer: 'infobip_senders',
+    docsUrl: 'https://www.infobip.com/docs/api',
+    manualFields: [
+      {
+        name: 'api_key',
+        label: 'Infobip API Key',
+        secret: true,
+        required: true,
+        helpText:
+          'Generate at the Infobip web interface → Settings → API Keys. Sent as the Authorization: App <key> header.',
+        placeholder: 'xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx',
+      },
+      {
+        name: 'base_url',
+        label: 'Infobip API Base URL',
+        secret: false,
+        required: true,
+        helpText:
+          'Your dedicated API host, shown on the Settings → API Keys page. Form: https://<xxx>.api.infobip.com',
+        placeholder: 'https://xxxxx.api.infobip.com',
+      },
+    ],
+  },
+
+  // ─── LIVEKIT (manual API key/secret — Cloud token route, Master Integration Plan Phase 1) ─
+  // LiveKit is a real-time audio/video platform. ALO stores the operator's
+  // LiveKit Cloud API key + secret; the discoverer lists existing rooms so the
+  // operator can pick which room a voice agent joins. ALO issues short-lived
+  // participant tokens server-side (separate route) using the secret. No
+  // sidecar — Cloud is the hosted topology.
+  livekit: {
+    slug: 'livekit',
+    label: 'LiveKit Cloud (realtime voice/video)',
+    category: 'other',
+    authMethod: 'manual',
+    scopes: [],
+    supportsPkce: false,
+    discoverer: 'livekit_rooms',
+    docsUrl: 'https://docs.livekit.io/home/get-started/authentication/',
+    manualFields: [
+      {
+        name: 'api_key',
+        label: 'LiveKit API Key',
+        secret: false,
+        required: true,
+        helpText:
+          'Project API Key from the LiveKit Cloud dashboard (Project → Settings → API Keys).',
+        placeholder: 'APIxxxxxxxxxxxxxxxx',
+      },
+      {
+        name: 'api_secret',
+        label: 'LiveKit API Secret',
+        secret: true,
+        required: true,
+        helpText:
+          'Project API Secret paired with the API Key above. Used to sign participant access tokens server-side.',
+        placeholder: 'xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx',
+      },
+      {
+        name: 'base_url',
+        label: 'LiveKit Cloud URL',
+        secret: false,
+        required: true,
+        helpText:
+          'Your LiveKit Cloud project URL (wss:// or https://). Shown at the top of the Project page.',
+        placeholder: 'https://your-project-xxxx.livekit.cloud',
       },
     ],
   },

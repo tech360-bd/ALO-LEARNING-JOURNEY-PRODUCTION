@@ -16,6 +16,7 @@ import {
   validateMailchimpServerPrefix,
   validateShopifyShopDomain,
   validateWordpressSiteUrl,
+  validateProviderDestination,
 } from '@/lib/provider-http';
 
 export const dynamic = 'force-dynamic';
@@ -181,6 +182,12 @@ async function runDiscovery(
       return discoverMailchimp(integration);
     case 'sendgrid_sender_identities':
       return discoverSendgrid(integration);
+    case 'apilayer_account':
+      return discoverApilayer(integration);
+    case 'infobip_senders':
+      return discoverInfobip(integration);
+    case 'livekit_rooms':
+      return discoverLivekit(integration);
     default:
       return { error: `no discoverer implemented for "${discoverer}"` };
   }
@@ -591,6 +598,113 @@ async function discoverSendgrid(integration: IntegrationRecord) {
       type: 'sendgrid_sender',
       permission: 'owner',
       metadata: { email: s.from?.email, verified: s.verified },
+    })),
+  };
+}
+
+/**
+ * APILayer / AbstractAPI — list the account's subscriptions so the operator can
+ * pick which REST endpoints ALO proxies. AbstractAPI exposes the account and its
+ * active subscriptions under /v1/account. The api_key is passed as a query param.
+ */
+async function discoverApilayer(integration: IntegrationRecord) {
+  const apiKeyRow = integration.secrets.find((s) => s.kind === 'api_key');
+  if (!apiKeyRow) return { error: 'apilayer api key missing' };
+  const apiKey = decryptSecret(apiKeyRow.ciphertext);
+  const res = await requestProviderJson(
+    `https://app.abstractapi.com/v1/account?api_key=${encodeURIComponent(apiKey)}`,
+    { headers: { Accept: 'application/json' }, timeoutMs: 12_000 },
+  );
+  if (res.status < 200 || res.status >= 300) return { error: `apilayer HTTP ${res.status}` };
+  const data = (res.data ?? {}) as Record<string, any>;
+  // AbstractAPI groups active products under subscriptions: [{ api_type, plan, status }]
+  const subs = Array.isArray(data.subscriptions) ? data.subscriptions : [];
+  return {
+    apilayer_products: subs
+      .filter((s: any) => s && (s.status === 'active' || s.status === 'trialing'))
+      .map((s: any, i: number) => ({
+        id: String(s.api_type || s.product || `apilayer-${i}`),
+        name: String(s.api_type || s.product || 'APILayer product'),
+        type: 'apilayer_product',
+        permission: 'owner',
+        metadata: { plan: s.plan, status: s.status },
+      })),
+  };
+}
+
+/**
+ * Infobip — list registered sender IDs / numbers via the /senders endpoint so the
+ * operator can pick the outbound identity. The api_key is sent as
+ * `Authorization: App <key>`. The base URL is a non-secret manual field, validated
+ * through validateProviderDestination for SSRF safety (HTTPS, public DNS, no
+ * redirects).
+ */
+async function discoverInfobip(integration: IntegrationRecord) {
+  const apiKeyRow = integration.secrets.find((s) => s.kind === 'api_key');
+  if (!apiKeyRow) return { error: 'infobip api key missing' };
+  const baseUrlRow = await db.integrationResource.findFirst({
+    where: { integrationId: integration.id, type: 'manual_field', resourceId: 'base_url' },
+  });
+  if (!baseUrlRow?.name) return { error: 'infobip base url missing' };
+  const apiKey = decryptSecret(apiKeyRow.ciphertext);
+  const base = validateProviderDestination(baseUrlRow.name).toString().replace(/\/$/, '');
+  const res = await requestProviderJson(`${base}/sms/1/senders`, {
+    headers: { Authorization: `App ${apiKey}`, Accept: 'application/json' },
+    timeoutMs: 12_000,
+  });
+  if (res.status < 200 || res.status >= 300) return { error: `infobip HTTP ${res.status}` };
+  const data = (res.data ?? {}) as Record<string, any>;
+  const senders = Array.isArray(data.results) ? data.results : Array.isArray(data) ? data : [];
+  return {
+    infobip_senders: senders.map((s: any, i: number) => ({
+      id: String(s.senderId || s.name || `infobip-sender-${i}`),
+      name: String(s.senderId || s.name || 'Infobip sender'),
+      type: 'infobip_sender',
+      permission: 'owner',
+      metadata: { country: s.country, type: s.type || 'sender' },
+    })),
+  };
+}
+
+/**
+ * LiveKit Cloud — list existing rooms via the List Rooms admin endpoint so the
+ * operator can pick which room a voice agent joins. The api_key/api_secret pair is
+ * sent as HTTP Basic auth (LiveKit's standard admin auth). The base URL is a
+ * non-secret manual field, validated through validateProviderDestination.
+ */
+async function discoverLivekit(integration: IntegrationRecord) {
+  const apiKeyRow = integration.secrets.find((s) => s.kind === 'api_secret');
+  const apiSecretRow = integration.secrets.find((s) => s.kind === 'api_secret');
+  // api_key is non-secret (manualField secret:false) → stored as a manual_field resource.
+  const apiKeyResource = await db.integrationResource.findFirst({
+    where: { integrationId: integration.id, type: 'manual_field', resourceId: 'api_key' },
+  });
+  if (!apiKeyResource?.name || !apiSecretRow) return { error: 'livekit api key/secret missing' };
+  const baseUrlRow = await db.integrationResource.findFirst({
+    where: { integrationId: integration.id, type: 'manual_field', resourceId: 'base_url' },
+  });
+  if (!baseUrlRow?.name) return { error: 'livekit base url missing' };
+  const apiKey = apiKeyResource.name;
+  const apiSecret = decryptSecret(apiSecretRow.ciphertext);
+  const base = validateProviderDestination(baseUrlRow.name).toString().replace(/\/$/, '');
+  // LiveKit's twirp ListRooms endpoint expects Basic auth with key:secret.
+  const basic = Buffer.from(`${apiKey}:${apiSecret}`).toString('base64');
+  const res = await requestProviderJson(`${base}/twirp/livekit.RoomService/ListRooms`, {
+    method: 'POST',
+    headers: { Authorization: `Basic ${basic}`, 'Content-Type': 'application/json', Accept: 'application/json' },
+    body: JSON.stringify({}),
+    timeoutMs: 12_000,
+  });
+  if (res.status < 200 || res.status >= 300) return { error: `livekit HTTP ${res.status}` };
+  const data = (res.data ?? {}) as Record<string, any>;
+  const rooms = Array.isArray(data.rooms) ? data.rooms : [];
+  return {
+    livekit_rooms: rooms.map((r: any) => ({
+      id: String(r.name || r.sid || ''),
+      name: String(r.name || 'LiveKit room'),
+      type: 'livekit_room',
+      permission: 'admin',
+      metadata: { sid: r.sid, numParticipants: r.numParticipants, createdAt: r.createdAt },
     })),
   };
 }
