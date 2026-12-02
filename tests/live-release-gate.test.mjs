@@ -10,154 +10,277 @@ const projectDir = path.resolve(path.dirname(new URL(import.meta.url).pathname),
 const GATE = path.join(projectDir, "scripts", "verify-live-release.mjs");
 
 const SHA = "a".repeat(40);
+const OTHER = "b".repeat(40);
 
 /**
- * A fake release. `shape` chooses what /api/health answers, so each test can
- * reproduce one way a deployment lies about being healthy.
+ * A fake release. `health` chooses what /api/health answers, `routes` what the
+ * authenticated handlers answer, so each test reproduces one way a deployment
+ * misleads its operator.
  */
-function serve({ healthShape, missingRoutes = [] }) {
-  const server = createServer((req, res) => {
-    const url = new URL(req.url, "http://127.0.0.1");
-    const pathname = url.pathname;
+function serve({ health = "ours", routes = {}, session = "granted" }) {
+  const server = createServer(async (req, res) => {
+    const pathname = new URL(req.url, "http://127.0.0.1").pathname;
+    const json = (status, body) => {
+      res.writeHead(status, { "Content-Type": "application/json" });
+      res.end(JSON.stringify(body));
+    };
+    const isSignedIn = /session=ok/.test(req.headers.cookie ?? "");
 
     if (pathname === "/api/health") {
-      if (healthShape === "foreign") {
-        // The exact response observed in production on 2026-12-02: a 200 that
-        // says "healthy" in a shape this repository's route never produces.
-        res.writeHead(200, { "Content-Type": "application/json" });
-        res.end(
-          JSON.stringify({
-            status: "healthy",
-            checks: { database: "ok", realtime: "ok", redis: "ok", email: "ok", push: "ok", uptime: 1046.7 },
-            timestamp: new Date().toISOString(),
-          }),
-        );
-        return;
+      if (health === "foreign") {
+        // Observed on 2026-12-02: a 200 that says "healthy" in a shape this
+        // repository's route has never produced (no releaseSha anywhere).
+        return json(200, {
+          status: "healthy",
+          checks: { database: "ok", realtime: "ok", redis: "ok", email: "ok", push: "ok", uptime: 1046.7 },
+          timestamp: new Date().toISOString(),
+        });
       }
-      res.writeHead(200, { "Content-Type": "application/json" });
-      res.end(
-        JSON.stringify({
-          status: "alive",
-          httpStatus: 200,
-          checkedAt: new Date().toISOString(),
-          releaseSha: healthShape === "wrongSha" ? "b".repeat(40) : SHA,
-          release: SHA.slice(0, 7),
-        }),
-      );
+      if (health === "degraded") {
+        // This repository's truthful 503, which must still identify the release.
+        return json(503, { status: "unhealthy", httpStatus: 503, releaseSha: SHA, checkedAt: new Date().toISOString() });
+      }
+      if (health === "unknown") {
+        return json(200, { status: "alive", httpStatus: 200, releaseSha: "unknown", checkedAt: new Date().toISOString() });
+      }
+      return json(200, {
+        status: "alive",
+        httpStatus: 200,
+        checkedAt: new Date().toISOString(),
+        releaseSha: health === "wrongSha" ? OTHER : SHA,
+        release: (health === "wrongSha" ? OTHER : SHA).slice(0, 7),
+      });
+    }
+
+    if (pathname === "/api/auth/csrf") {
+      res.writeHead(200, {
+        "Content-Type": "application/json",
+        "Set-Cookie": "next-auth.csrf-token=deadbeef; Path=/; HttpOnly",
+      });
+      res.end(JSON.stringify({ csrfToken: "deadbeef" }));
       return;
     }
 
-    if (missingRoutes.includes(pathname)) {
-      res.writeHead(404, { "Content-Type": "application/json" });
-      res.end(JSON.stringify({ error: "not_found" }));
+    if (pathname === "/api/auth/callback/credentials") {
+      if (session === "refused") return json(401, { url: "/login?error=CredentialsSignin" });
+      res.writeHead(302, {
+        Location: "/",
+        "Set-Cookie": "session=ok; Path=/; HttpOnly",
+      });
+      res.end();
       return;
     }
 
-    if (pathname.startsWith("/api/")) {
-      res.writeHead(401, { "Content-Type": "application/json" });
-      res.end(JSON.stringify({ error: "unauthorized" }));
-      return;
-    }
+    // A global 404 in front of the app, before the proxy ever runs.
+    if (routes.global404) return json(404, { error: "not_found" });
 
-    res.writeHead(404);
-    res.end();
+    // What src/proxy.ts does for an unauthenticated /api/* request.
+    if (!isSignedIn) return json(401, { error: "unauthorized", message: "Sign in is required." });
+
+    const verdict = routes[pathname] ?? "ok";
+    if (verdict === "missing") return json(404, { error: "not_found" });
+    if (verdict === "forbidden") return json(403, { error: "forbidden" });
+    if (verdict === "broken") return json(500, { error: "boom" });
+    return json(200, { ok: true });
   });
   return new Promise((resolve) => {
     server.listen(0, "127.0.0.1", () => resolve({ server, port: server.address().port }));
   });
 }
 
-async function gate(base, shas = SHA) {
+async function gate(args, env = {}) {
   try {
-    const { stdout, stderr } = await run(process.execPath, [GATE, "--base", base, "--expect", shas], {
+    const { stdout, stderr } = await run(process.execPath, [GATE, ...args], {
       cwd: projectDir,
-      env: { PATH: process.env.PATH },
+      env: { PATH: process.env.PATH, ...env },
     });
-    return { code: 0, out: `${stdout}${stderr}` };
+    return { code: 0, out: `${stdout}${stderr}`, stdout, stderr };
   } catch (error) {
-    return { code: error.code ?? 1, out: `${error.stdout ?? ""}${error.stderr ?? ""}` };
+    return {
+      code: error.code ?? 1,
+      out: `${error.stdout ?? ""}${error.stderr ?? ""}`,
+      stdout: error.stdout ?? "",
+      stderr: error.stderr ?? "",
+    };
   }
 }
 
-test("a correct release passes", async () => {
-  const { server, port } = await serve({ healthShape: "ours" });
+const base = (port) => `http://127.0.0.1:${port}`;
+
+test("a correct release passes and 401 counts as route present", async () => {
+  const { server, port } = await serve({});
   try {
-    const { code, out } = await gate(`http://127.0.0.1:${port}`);
+    const { code, out } = await gate(["--base", base(port), "--expect", SHA]);
     assert.equal(code, 0, out);
     assert.match(out, /PASS/);
-    assert.match(out, /route \/api\/health\/diagnose/);
-    // 401 proves the route exists — that must count as a pass.
-    assert.match(out, /HTTP 401 — route exists, auth enforced/);
+    assert.match(out, /route \/api\/health\/diagnose — HTTP 401 — route exists, auth enforced/);
   } finally {
     server.close();
   }
 });
 
 test("the 2026-12-02 foreign health response is a hard failure", async () => {
-  // This is the regression this gate exists for. The endpoint answered 200 with
-  // an entirely different body, and the deployment was reported healthy.
-  const { server, port } = await serve({ healthShape: "foreign" });
+  // The regression this gate exists for: a 200 "healthy" whose shape this
+  // repository cannot produce, while the deployment was reported successful.
+  const { server, port } = await serve({ health: "foreign" });
   try {
-    const { code, out } = await gate(`http://127.0.0.1:${port}`);
+    const { code, out } = await gate(["--base", base(port), "--expect", SHA]);
     assert.equal(code, 1, out);
     assert.match(out, /no releaseSha/);
-    assert.match(out, /not this release's \/api\/health/);
+    assert.match(out, /not this repository's \/api\/health/);
     assert.doesNotMatch(out, /PASS/);
   } finally {
     server.close();
   }
 });
 
-test("a 404 on a required route fails, even when health looks right", async () => {
-  // Exactly the production symptom: health said fine, four routes 404'd.
-  const { server, port } = await serve({
-    healthShape: "ours",
-    missingRoutes: ["/api/health/diagnose", "/api/social-accounts"],
-  });
+test("serving a different SHA fails even when every route resolves", async () => {
+  const { server, port } = await serve({ health: "wrongSha" });
   try {
-    const { code, out } = await gate(`http://127.0.0.1:${port}`);
+    const { code, out } = await gate(["--base", base(port), "--expect", SHA]);
     assert.equal(code, 1, out);
-    assert.match(out, /route \/api\/health\/diagnose.*404/);
-    assert.match(out, /route \/api\/social-accounts.*404/);
-    // And it must tell the operator where to look.
-    assert.match(out, /exec cwd/);
+    assert.match(out, /serving bbbbbbb, expected aaaaaaa/);
+    assert.match(out, /it is simply running/);
   } finally {
     server.close();
   }
 });
 
-test("serving a different SHA fails even if every route resolves", async () => {
-  const { server, port } = await serve({ healthShape: "wrongSha" });
+test("an unauthenticated 404 is INCONCLUSIVE, not 'route missing'", async () => {
+  // The correction that matters: an unauthenticated 404 cannot be told apart
+  // from a global 404, because this repo's own proxy answers 401 for /api/*
+  // before any handler runs. Calling it "route missing" would be a guess, and
+  // calling it a pass would be a lie.
+  const { server, port } = await serve({ routes: { global404: true } });
   try {
-    const { code, out } = await gate(`http://127.0.0.1:${port}`);
+    const { code, out } = await gate(["--base", base(port), "--expect", SHA]);
+    assert.equal(code, 3, out);
+    assert.match(out, /INCONCLUSIVE/);
+    assert.match(out, /cannot distinguish a missing route from a global 404/);
+    assert.match(out, /re-run with --auth/);
+    assert.doesNotMatch(out, /route is absent/);
+    assert.doesNotMatch(out, /\[live-release\] PASS/);
+  } finally {
+    server.close();
+  }
+});
+
+test("with --auth a 404 on a required route is conclusive and fails", async () => {
+  const { server, port } = await serve({ routes: { "/api/health/diagnose": "missing" } });
+  try {
+    const { code, out } = await gate(["--base", base(port), "--expect", SHA, "--auth"], {
+      ADMIN_EMAIL: "owner@example.test",
+      ADMIN_PASSWORD: ["Zq8", "Do", "Not", "Print", "1f3"].join("-"),
+    });
     assert.equal(code, 1, out);
-    assert.match(out, /serving bbbbbbb, expected aaaaaaa/);
+    assert.match(out, /admin sign-in — 1 session cookie/);
+    assert.match(out, /route \/api\/health\/diagnose — 404 with a valid session/);
+    assert.doesNotMatch(out, /Print/);
+  } finally {
+    server.close();
+  }
+});
+
+test("with --auth every required route present passes", async () => {
+  const { server, port } = await serve({});
+  try {
+    const { code, out } = await gate(["--base", base(port), "--expect", SHA, "--auth"], {
+      ADMIN_EMAIL: "owner@example.test",
+      ADMIN_PASSWORD: ["Zq8", "Do", "Not", "Print", "2f4"].join("-"),
+    });
+    assert.equal(code, 0, out);
+    assert.match(out, /PASS/);
+  } finally {
+    server.close();
+  }
+});
+
+test("a refused sign-in is inconclusive, never a pass", async () => {
+  const { server, port } = await serve({ session: "refused" });
+  try {
+    const { code, out } = await gate(["--base", base(port), "--expect", SHA, "--auth"], {
+      ADMIN_EMAIL: "owner@example.test",
+      ADMIN_PASSWORD: "wrong-but-not-a-real-secret",
+    });
+    // A refusal is a failure, not an unknown: the credentials were tried and
+    // rejected, so a session-less run would prove nothing about the routes.
+    assert.equal(code, 1, out);
+    assert.match(out, /FAIL admin sign-in — credentials rejected \(HTTP 401\)/);
+    assert.doesNotMatch(out, /\[live-release\] PASS/);
+  } finally {
+    server.close();
+  }
+});
+
+test("a truthful 503 still identifies the release and is not called foreign", async () => {
+  const { server, port } = await serve({ health: "degraded" });
+  try {
+    const { code, out } = await gate(["--base", base(port), "--expect", SHA]);
+    assert.equal(code, 0, out);
+    assert.match(out, /HTTP 503 \(degraded\), releaseSha=aaaaaaa/);
+    assert.doesNotMatch(out, /not a health response/);
+  } finally {
+    server.close();
+  }
+});
+
+test("releaseSha 'unknown' is a failure, not a pass", async () => {
+  const { server, port } = await serve({ health: "unknown" });
+  try {
+    const { code, out } = await gate(["--base", base(port), "--expect", SHA]);
+    assert.equal(code, 1, out);
+    assert.match(out, /releaseSha is "unknown"/);
+  } finally {
+    server.close();
+  }
+});
+
+test("a route returning 500 still counts as present, and says it is failing", async () => {
+  // Signed in, because the proxy answers 401 before any handler when it is not:
+  // an unsigned probe can never observe a handler's 500.
+  const { server, port } = await serve({ routes: { "/api/ai/local-status": "broken" } });
+  try {
+    const { code, out } = await gate(["--base", base(port), "--expect", SHA, "--auth"], {
+      ADMIN_EMAIL: "owner@example.test",
+      ADMIN_PASSWORD: ["Zq8", "Do", "Not", "Print", "3f5"].join("-"),
+    });
+    assert.equal(code, 0, out);
+    assert.match(out, /route \/api\/ai\/local-status — HTTP 500 — route exists but is failing/);
   } finally {
     server.close();
   }
 });
 
 test("an unreachable server fails instead of passing quietly", async () => {
-  // Port 1 is never listening; a gate that cannot reach the app must not exit 0.
-  const { code, out } = await gate("http://127.0.0.1:1");
+  const { code, out } = await gate(["--base", "http://127.0.0.1:1", "--expect", SHA]);
   assert.equal(code, 1, out);
-  assert.match(out, /unreachable|FAIL/);
+  assert.match(out, /unreachable/);
 });
 
 test("without an expected SHA the gate refuses to guess", async () => {
-  const { server, port } = await serve({ healthShape: "ours" });
+  const { server, port } = await serve({});
   try {
-    try {
-      await run(process.execPath, [GATE, "--base", `http://127.0.0.1:${port}`], {
-        cwd: projectDir,
-        env: { PATH: process.env.PATH, EXPECT_SHA: "" },
-      });
-      assert.fail("the gate must not run without an expected SHA");
-    } catch (error) {
-      const out = `${error.stdout ?? ""}${error.stderr ?? ""}`;
-      assert.equal(error.code, 2, out);
-      assert.match(out, /no expected SHA/);
-    }
+    const { code, out } = await gate(["--base", base(port)], { EXPECT_SHA: "" });
+    assert.equal(code, 2, out);
+    assert.match(out, /no expected SHA/);
+  } finally {
+    server.close();
+  }
+});
+
+test("--json emits machine-readable results for a deploy gate", async () => {
+  const { server, port } = await serve({});
+  try {
+    const { code, out, stdout } = await gate(["--base", base(port), "--expect", SHA, "--json"]);
+    assert.equal(code, 0, out);
+    // stdout must be the document and ONLY the document; the human lines go to
+    // stderr so a deploy gate can pipe this straight into jq.
+    const parsed = JSON.parse(stdout);
+    assert.equal(parsed.expected, SHA);
+    assert.equal(parsed.served, SHA);
+    assert.equal(parsed.failed, 0);
+    assert.equal(parsed.inconclusive, 0);
+    assert.ok(parsed.passed >= 5);
   } finally {
     server.close();
   }
