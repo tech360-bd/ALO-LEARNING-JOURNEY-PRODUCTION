@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { verifyToken } from '@/lib/auth';
+import { resolveApiTenant } from '@/lib/tenant-auth';
 const TEMPLATES = [
   { id: 'welcome', name: 'Welcome', category: 'onboarding', body: 'Hi {name}, welcome to ALO Labs MarketingOS! Reply STOP to opt out.' },
   { id: 'follow_up', name: 'Follow Up', category: 'sales', body: 'Hi {name}, following up on your interest. Schedule a call?' },
@@ -12,10 +12,9 @@ const TEMPLATES = [
 ];
 export async function GET(req: NextRequest) {
   try {
-    const token = req.headers.get('Authorization')?.replace('Bearer ', '');
-    if (!token) return NextResponse.json({ error: 'No token' }, { status: 401 });
-    const payload = await verifyToken(token);
-    if (!payload) return NextResponse.json({ error: 'Invalid' }, { status: 401 });
+    const tenant = await resolveApiTenant(req);
+    if (!tenant.ok) return tenant.response;
+    const payload = tenant.tenant;
     return NextResponse.json({ data: TEMPLATES });
   } catch { return NextResponse.json({ error: 'Failed' }, { status: 500 }); }
 }

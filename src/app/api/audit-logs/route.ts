@@ -1,16 +1,13 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { db } from '@/lib/db';
-import { verifyToken } from '@/lib/auth';
+import { resolveApiTenant } from '@/lib/tenant-auth';
 
 // GET /api/audit-logs — Paginated audit logs (admin+ only)
 export async function GET(req: NextRequest) {
   try {
-    const token = req.headers.get('Authorization')?.replace('Bearer ', '');
-    if (!token) return NextResponse.json({ error: 'No token' }, { status: 401 });
-    const payload = await verifyToken(token);
-    if (!payload || !payload.companyId) {
-      return NextResponse.json({ error: 'Invalid token' }, { status: 401 });
-    }
+    const tenant = await resolveApiTenant(req);
+    if (!tenant.ok) return tenant.response;
+    const payload = tenant.tenant;
 
     const adminRoles = ['super_admin', 'company_owner', 'admin', 'manager'];
     if (!adminRoles.includes(payload.role)) {
