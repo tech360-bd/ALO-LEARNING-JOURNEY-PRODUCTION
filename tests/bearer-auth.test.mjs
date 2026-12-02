@@ -128,8 +128,13 @@ test("every API route on disk matches isMarketingOsApiPath iff it verifies a Mar
 
     if (exemptedSelfValidatingV1Paths.has(concretePath)) continue;
 
+    // A handler that delegates credential verification to the shared tenant
+    // bridge still verifies the bearer token — just not in this file. The
+    // bridge (src/lib/tenant-auth.ts) calls verifyToken() and is asserted to do
+    // so below, so this cannot silently become "nobody checks".
     const handlerVerifiesBearer =
-      /verifyToken|getSessionContext|requireRole|withAuth|isMarketingOsRequest/.test(src);
+      /verifyToken|getSessionContext|requireRole|withAuth|isMarketingOsRequest/.test(src) ||
+      /resolveApiTenant/.test(src);
     const gatewayAllowsBearer = isMarketingOsApiPath(concretePath);
 
     if (handlerVerifiesBearer !== gatewayAllowsBearer) {
@@ -144,6 +149,17 @@ test("every API route on disk matches isMarketingOsApiPath iff it verifies a Mar
     [],
     `gateway allowlist drifted from route handlers:\n${mismatches.join("\n")}`,
   );
+});
+
+test("the tenant bridge really verifies the bearer token it is trusted to check", () => {
+  // Every route allowed to skip its own verifyToken() must be delegating to a
+  // module that does verify it. Without this, the allowlist above could be
+  // satisfied by a helper that never looked at the credential at all.
+  const bridge = readFileSync(new URL("../src/lib/tenant-auth.ts", import.meta.url), "utf8");
+  assert.match(bridge, /import \{ verifyToken \} from "@\/lib\/auth"/);
+  assert.match(bridge, /await verifyToken\(bearer\)/);
+  // And it must read the credential from the header the gateway inspects.
+  assert.match(bridge, /authorization/i);
 });
 
 test("messages mark-read endpoint exists and verifies the MarketingOS bearer token", () => {

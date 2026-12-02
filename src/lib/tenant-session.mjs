@@ -31,6 +31,7 @@ const OWNER_ROLES = new Set(["admin", "owner", "super_admin"]);
  * @property {string} email
  * @property {string} role
  * @property {string} companyId
+ * @property {string} [sid] legacy session row id; absent for a NextAuth session
  * @property {"legacy"|"admin"} source
  */
 
@@ -63,6 +64,7 @@ export function resolveTenant({ nextAuth = null, legacy = null, adminCompanyId =
         email: typeof legacy.email === "string" ? legacy.email : "",
         role: typeof legacy.role === "string" ? legacy.role : "viewer",
         companyId: legacy.companyId,
+        sid: typeof legacy.sid === "string" ? legacy.sid : undefined,
         source: "legacy",
       },
     };

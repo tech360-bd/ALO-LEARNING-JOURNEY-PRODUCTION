@@ -16,7 +16,22 @@ export interface TenantRequest {
 }
 
 export type TenantResult =
-  | { ok: true; tenant: { userId: string; email: string; role: string; companyId: string; source: "legacy" | "admin" } }
+  | {
+      ok: true;
+      tenant: {
+        userId: string;
+        email: string;
+        role: string;
+        companyId: string;
+        /**
+         * The legacy session row id, when the caller presented a bearer token.
+         * `/api/settings/sessions` needs it to mark which row is "current". A
+         * NextAuth session has no row, so it is absent rather than invented.
+         */
+        sid?: string;
+        source: "legacy" | "admin";
+      };
+    }
   | { ok: false; response: NextResponse };
 
 /**
@@ -37,7 +52,7 @@ function readBearer(request: TenantRequest): string | null {
  * @param request any Request-like object with `headers`; NextAuth's cookie
  *   parsing needs the raw `cookie` header, which `next-auth/jwt` reads itself.
  */
-export async function resolveApiTenant(request: TenantRequest & Record<string, unknown>): Promise<TenantResult> {
+export async function resolveApiTenant(request: TenantRequest): Promise<TenantResult> {
   const bearer = readBearer(request);
   const legacy = bearer ? await verifyToken(bearer).catch(() => null) : null;
 
