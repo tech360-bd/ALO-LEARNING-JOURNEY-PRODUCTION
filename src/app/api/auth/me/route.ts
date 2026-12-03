@@ -1,14 +1,12 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { db } from '@/lib/db';
-import { verifyToken } from '@/lib/auth';
+import { resolveApiTenant } from '@/lib/tenant-auth';
 
 export async function GET(req: NextRequest) {
   try {
-    const token = req.headers.get('Authorization')?.replace('Bearer ', '');
-    if (!token) return NextResponse.json({ error: 'No token' }, { status: 401 });
-
-    const payload = await verifyToken(token);
-    if (!payload) return NextResponse.json({ error: 'Invalid token' }, { status: 401 });
+    const tenant = await resolveApiTenant(req);
+    if (!tenant.ok) return tenant.response;
+    const payload = tenant.tenant;
 
     const user = await db.user.findUnique({ where: { id: payload.userId } });
     if (!user || !user.isActive) return NextResponse.json({ error: 'User not found' }, { status: 404 });

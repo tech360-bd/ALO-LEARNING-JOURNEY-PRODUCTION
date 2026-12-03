@@ -1,16 +1,13 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { db } from '@/lib/db';
-import { verifyToken } from '@/lib/auth';
-import { readBearerToken } from '@/lib/bearer-auth';
+import { resolveApiTenant } from '@/lib/tenant-auth';
 import { getMemories } from '@/lib/workforce/engine';
 
 export async function GET(req: NextRequest) {
   try {
-    const token = readBearerToken(req.headers.get('Authorization'));
-    if (!token) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
-
-    const payload = await verifyToken(token);
-    if (!payload) return NextResponse.json({ error: 'Invalid token' }, { status: 401 });
+    const tenant = await resolveApiTenant(req);
+    if (!tenant.ok) return tenant.response;
+    const payload = tenant.tenant;
 
     const companyId = payload.companyId;
     if (!companyId) {

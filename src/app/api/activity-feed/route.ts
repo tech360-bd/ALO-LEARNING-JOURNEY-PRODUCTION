@@ -1,17 +1,14 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { db } from '@/lib/db';
-import { verifyToken } from '@/lib/auth';
+import { resolveApiTenant } from '@/lib/tenant-auth';
 
 // GET /api/activity-feed — company-wide activity stream
 // Supports ?limit=50 and ?resourceType=lead for filtering
 export async function GET(req: NextRequest) {
   try {
-    const token = req.headers.get('Authorization')?.replace('Bearer ', '');
-    if (!token) return NextResponse.json({ error: 'No token' }, { status: 401 });
-    const payload = await verifyToken(token);
-    if (!payload || !payload.companyId) {
-      return NextResponse.json({ error: 'Invalid token' }, { status: 401 });
-    }
+    const tenant = await resolveApiTenant(req);
+    if (!tenant.ok) return tenant.response;
+    const payload = tenant.tenant;
 
     const { searchParams } = new URL(req.url);
     const limit = Math.min(200, Math.max(1, parseInt(searchParams.get('limit') || '50', 10)));

@@ -1,12 +1,11 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { db } from '@/lib/db';
-import { verifyToken } from '@/lib/auth';
+import { resolveApiTenant } from '@/lib/tenant-auth';
 export async function GET(req: NextRequest) {
   try {
-    const token = req.headers.get('Authorization')?.replace('Bearer ', '');
-    if (!token) return NextResponse.json({ error: 'No token' }, { status: 401 });
-    const payload = await verifyToken(token);
-    if (!payload?.companyId) return NextResponse.json({ error: 'Invalid' }, { status: 401 });
+    const tenant = await resolveApiTenant(req);
+    if (!tenant.ok) return tenant.response;
+    const payload = tenant.tenant;
     const [tickets, messages, smsMessages, socialAccounts] = await Promise.all([
       db.ticket.findMany({ where: { companyId: payload.companyId, status: { in: ['open', 'in_progress'] } }, orderBy: { createdAt: 'desc' }, take: 20 }),
       db.message.findMany({ where: { OR: [{ senderId: payload.userId }, { recipientId: payload.userId }] }, orderBy: { createdAt: 'desc' }, take: 20, include: { sender: { select: { id: true, name: true } } } }),

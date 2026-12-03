@@ -82,7 +82,12 @@ export async function POST(req: NextRequest) {
       return token;
     });
 
-    return NextResponse.json({
+    // The token used to be returned in the body only, so a browser had to keep
+    // it in localStorage and re-send it by hand on every request. The API also
+    // accepts it from the `mos_token` cookie (see src/lib/auth.ts getSessionUser
+    // and src/lib/tenant-auth.ts), so set it: a signed-in dashboard then works
+    // after a page reload without a second sign-in path.
+    const response = NextResponse.json({
       token,
       user: {
         id: user.id,
@@ -95,6 +100,16 @@ export async function POST(req: NextRequest) {
         plan: companyUser?.company.plan || 'free',
       },
     });
+    response.cookies.set({
+      name: "mos_token",
+      value: token,
+      httpOnly: true,
+      sameSite: "lax",
+      path: "/",
+      secure: process.env.NODE_ENV === "production",
+      maxAge: 60 * 60 * 8,
+    });
+    return response;
   } catch {
     return NextResponse.json({ error: 'Internal server error' }, { status: 500 });
   }
