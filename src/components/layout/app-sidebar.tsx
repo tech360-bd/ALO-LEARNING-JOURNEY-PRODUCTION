@@ -43,26 +43,38 @@ interface NavItem {
   label: string;
   icon: React.ElementType;
   roles: string[];
+  /**
+   * Set when the destination exists as a component but is not usable in this
+   * build. `setActiveView(<this id>)` has no entry in the dashboard's view map,
+   * so clicking the item rendered a blank screen. Rendering it disabled with
+   * the reason shown is honest; removing it silently loses the record of what
+   * the module set was meant to be.
+   */
+  unavailable?: string;
 }
+
+/** Reason shown for every education/HR module whose API is still a stub. */
+const EDUCATION_MODULES_UNAVAILABLE =
+  "Not available in this build — the API for this module is not implemented yet.";
 
 const NAV_ITEMS: NavItem[] = [
   { id: "dashboard", label: "Dashboard", icon: LayoutDashboard, roles: ["*"] },
-  { id: "students", label: "Students", icon: GraduationCap, roles: ["admin", "teacher"] },
-  { id: "employees", label: "Employees", icon: Users, roles: ["admin"] },
-  { id: "departments", label: "Departments", icon: School, roles: ["admin"] },
-  { id: "programs", label: "Programs", icon: BookOpen, roles: ["admin", "teacher"] },
-  { id: "attendance", label: "Attendance", icon: CalendarCheck, roles: ["admin", "teacher"] },
-  { id: "assignments", label: "Assignments", icon: ClipboardList, roles: ["admin", "teacher", "student"] },
-  { id: "exams", label: "Exams & Results", icon: FileText, roles: ["admin", "teacher", "student"] },
-  { id: "schedule", label: "Class Schedule", icon: Clock, roles: ["admin", "teacher", "student"] },
-  { id: "finance", label: "Finance", icon: DollarSign, roles: ["admin", "accountant"] },
-  { id: "fees", label: "Fee Management", icon: Receipt, roles: ["admin", "accountant", "student"] },
-  { id: "salary", label: "Payroll", icon: CreditCard, roles: ["admin", "accountant"] },
-  { id: "hrm", label: "HR Management", icon: Briefcase, roles: ["admin"] },
-  { id: "leave", label: "Leave Management", icon: PlaneTakeoff, roles: ["admin", "teacher", "employee"] },
+  { id: "students", label: "Students", icon: GraduationCap, roles: ["admin", "teacher"], unavailable: EDUCATION_MODULES_UNAVAILABLE },
+  { id: "employees", label: "Employees", icon: Users, roles: ["admin"], unavailable: EDUCATION_MODULES_UNAVAILABLE },
+  { id: "departments", label: "Departments", icon: School, roles: ["admin"], unavailable: EDUCATION_MODULES_UNAVAILABLE },
+  { id: "programs", label: "Programs", icon: BookOpen, roles: ["admin", "teacher"], unavailable: EDUCATION_MODULES_UNAVAILABLE },
+  { id: "attendance", label: "Attendance", icon: CalendarCheck, roles: ["admin", "teacher"], unavailable: EDUCATION_MODULES_UNAVAILABLE },
+  { id: "assignments", label: "Assignments", icon: ClipboardList, roles: ["admin", "teacher", "student"], unavailable: EDUCATION_MODULES_UNAVAILABLE },
+  { id: "exams", label: "Exams & Results", icon: FileText, roles: ["admin", "teacher", "student"], unavailable: EDUCATION_MODULES_UNAVAILABLE },
+  { id: "schedule", label: "Class Schedule", icon: Clock, roles: ["admin", "teacher", "student"], unavailable: EDUCATION_MODULES_UNAVAILABLE },
+  { id: "finance", label: "Finance", icon: DollarSign, roles: ["admin", "accountant"], unavailable: EDUCATION_MODULES_UNAVAILABLE },
+  { id: "fees", label: "Fee Management", icon: Receipt, roles: ["admin", "accountant", "student"], unavailable: EDUCATION_MODULES_UNAVAILABLE },
+  { id: "salary", label: "Payroll", icon: CreditCard, roles: ["admin", "accountant"], unavailable: EDUCATION_MODULES_UNAVAILABLE },
+  { id: "hrm", label: "HR Management", icon: Briefcase, roles: ["admin"], unavailable: EDUCATION_MODULES_UNAVAILABLE },
+  { id: "leave", label: "Leave Management", icon: PlaneTakeoff, roles: ["admin", "teacher", "employee"], unavailable: EDUCATION_MODULES_UNAVAILABLE },
   { id: "announcements", label: "Announcements", icon: Megaphone, roles: ["*"] },
   { id: "messages", label: "Messages", icon: MessageSquare, roles: ["*"] },
-  { id: "partners", label: "Partners", icon: Handshake, roles: ["admin"] },
+  { id: "partners", label: "Partners", icon: Handshake, roles: ["admin"], unavailable: EDUCATION_MODULES_UNAVAILABLE },
   { id: "ai-command", label: "AI Assistant", icon: Bot, roles: ["*"] },
   { id: "audit-logs", label: "Audit Logs", icon: Shield, roles: ["admin", "super_admin"] },
   { id: "settings", label: "Settings", icon: Settings, roles: ["admin", "super_admin"] },
@@ -115,8 +127,13 @@ export function AppSidebar() {
                         <SidebarMenuItem key={item.id}>
                           <SidebarMenuButton
                             isActive={isActive}
-                            onClick={() => setActiveView(item.id as StoreViewId)}
-                            tooltip={item.label}
+                            disabled={Boolean(item.unavailable)}
+                            aria-disabled={Boolean(item.unavailable) || undefined}
+                            onClick={() => {
+                              if (item.unavailable) return;
+                              setActiveView(item.id as StoreViewId);
+                            }}
+                            tooltip={item.unavailable ?? item.label}
                           >
                             <Icon className="h-4 w-4" />
                             <span>{item.label}</span>

@@ -77,6 +77,14 @@ Identical stubs: `/api/employees`, `/api/departments`, `/api/programs`,
 `/api/assignments`, `/api/exams`, `/api/fees`, `/api/salary`, `/api/leave`,
 `/api/partners` — 10 modules, 10 stubs.
 
+Correction: the count of route files that *mention* `"Not found"` is not the count of
+stubs — legitimate tenant-scoped 404s contain that string too. Classified properly
+(no `db.` access **and** a hardcoded empty/404 body), the true numbers are
+**267 db-backed routes and 39 stubs**, all in the education/HR module set.
+
+The 24 routes below were originally listed as unconditional 404s. That list was
+produced by the same faulty grep and is retained only as a lead:
+
 And **24 `[id]` routes return an unconditional 404**:
 
 `assignments, batches, departments, designations, employees, exams,
@@ -136,7 +144,7 @@ this CRM build deliberately left unimplemented.
 | --- | --- | --- |
 | 14 sidebar links point at non-existent views | Blank screen on click | Either implement the modules or remove the links |
 | 24 `[id]` routes return unconditional 404 | Edit/delete silently fails for those modules | Implement against Prisma |
-| `settings/api-keys`, `settings/sessions`, `settings/webhooks` `[id]` are stubs | Cannot revoke a key/session or delete a webhook | Highest priority — these are security-adjacent |
+| ~~`settings/api-keys`, `settings/sessions`, `settings/webhooks` `[id]` are stubs~~ | **CORRECTED — this was wrong.** All three are fully implemented: tenant-scoped lookups, `canManageTeam` role checks on webhooks, and a transactional session revocation that also revokes refresh tokens. They were misclassified by a grep for the literal `"Not found"`, which appears on their legitimate 404 paths | No fix needed |
 | Dashboard nav label `badge: '2,000'` (AI Workforce) and `badge: '120'` (Integrations) are hardcoded | Displays a fabricated count | Bind to real counts or remove |
 | `GET /api/students` returns `data: []` rather than an explicit 501 | A caller cannot distinguish "no students" from "not implemented" | Return `501` with a clear code |
 

@@ -1,6 +1,6 @@
 'use client';
 
-import React, { lazy, Suspense, useEffect } from 'react';
+import React, { lazy, Suspense, useEffect, useState } from 'react';
 import Image from 'next/image';
 import { useRouter } from 'next/navigation';
 import { ThemeProvider } from 'next-themes';
@@ -97,25 +97,33 @@ interface NavItem {
   id: ViewId;
   label: string;
   icon: React.ReactNode;
-  badge?: string;
+  /**
+   * Optional badge. A `live` key renders a real count fetched from
+   * /api/dashboard; a literal string is a static label (e.g. "OAuth").
+   *
+   * The previous `'2,000'` and `'120'` badges were hardcoded strings, so the
+   * sidebar displayed fabricated totals on every screen. They are now bound to
+   * the same numbers the dashboard KPIs read.
+   */
+  badge?: { live: 'aiAgentsActive' | 'connectedSocialAccounts' } | string;
   section?: string;
 }
 
 const navItems: NavItem[] = [
   { id: 'dashboard', label: 'CEO Dashboard', icon: <LayoutDashboard className="w-4 h-4" />, section: 'Main' },
-  { id: 'workforce', label: 'AI Workforce', icon: <Network className="w-4 h-4" />, badge: '2,000', section: 'Workforce' },
-  { id: 'integrations', label: 'Integrations', icon: <Plug className="w-4 h-4" />, badge: '120', section: 'Connect' },
+  { id: 'workforce', label: 'AI Workforce', icon: <Network className="w-4 h-4" />, badge: { live: 'aiAgentsActive' }, section: 'Workforce' },
+  { id: 'integrations', label: 'Integrations', icon: <Plug className="w-4 h-4" />, badge: { live: 'connectedSocialAccounts' }, section: 'Connect' },
   { id: 'social-accounts', label: 'Social Accounts', icon: <Link2 className="w-4 h-4" />, badge: 'OAuth', section: 'Connect' },
   { id: 'ai-command', label: 'AI Command', icon: <Bot className="w-4 h-4" />, section: 'AI' },
   { id: 'media-studio', label: 'Media Studio', icon: <Palette className="w-4 h-4" />, section: 'AI' },
   { id: 'ai-agents', label: 'AI Agents', icon: <Cpu className="w-4 h-4" />, section: 'AI' },
-  { id: 'ai-models', label: 'AI Models', icon: <Cpu className="w-4 h-4" />, badge: 'Free', section: 'AI' },
+  { id: 'ai-models', label: 'AI Models', icon: <Cpu className="w-4 h-4" />, section: 'AI' },
   { id: 'crm', label: 'CRM', icon: <Users className="w-4 h-4" />, section: 'Marketing' },
   { id: 'seo', label: 'SEO Engine', icon: <Search className="w-4 h-4" />, section: 'Marketing' },
   { id: 'campaigns', label: 'Campaigns', icon: <Megaphone className="w-4 h-4" />, section: 'Marketing' },
   { id: 'content', label: 'Content', icon: <FileText className="w-4 h-4" />, section: 'Marketing' },
   { id: 'voice-agents', label: 'Voice Agents', icon: <Bot className="w-4 h-4" />, section: 'Voice Center' },
-  { id: 'calls', label: 'Call Center', icon: <PhoneCall className="w-4 h-4" />, badge: 'Live', section: 'Voice Center' },
+  { id: 'calls', label: 'Call Center', icon: <PhoneCall className="w-4 h-4" />, section: 'Voice Center' },
   { id: 'voice-studio', label: 'Voice Studio', icon: <Sparkles className="w-4 h-4" />, section: 'Voice Center' },
   { id: 'contact-center', label: 'Contact Center', icon: <Headphones className="w-4 h-4" />, section: 'Voice Center' },
   { id: 'analytics', label: 'Analytics', icon: <BarChart3 className="w-4 h-4" />, section: 'Reports' },
@@ -141,9 +149,53 @@ function ViewFallback() {
   );
 }
 
+type LiveBadgeKey = 'aiAgentsActive' | 'connectedSocialAccounts';
+
+/**
+ * Resolve a nav badge to display text, or null to render nothing.
+ *
+ * A live badge returns null until the count is actually known. That is
+ * deliberate: showing "0" while the request is in flight would be a different
+ * lie from showing "2,000", and showing nothing is the only honest option.
+ */
+function badgeLabel(
+  badge: NavItem['badge'] | undefined,
+  counts: Partial<Record<LiveBadgeKey, number>>,
+): string | null {
+  if (!badge) return null;
+  if (typeof badge === 'string') return badge;
+  const value = counts[badge.live];
+  return typeof value === 'number' ? value.toLocaleString() : null;
+}
+
 function Sidebar() {
   const router = useRouter();
   const { user, activeView, setActiveView, isSidebarOpen, toggleSidebar, setSidebarOpen, logout } = useAppStore();
+
+  // Live nav badges. These replace hardcoded strings ('2,000', '120') that made
+  // the sidebar display invented totals. If the fetch fails the badges simply
+  // do not render — they never fall back to a fabricated number.
+  const [liveCounts, setLiveCounts] = useState<Partial<Record<LiveBadgeKey, number>>>({});
+  useEffect(() => {
+    let cancelled = false;
+    fetch('/api/dashboard', { headers: { Accept: 'application/json' } })
+      .then((res) => (res.ok ? res.json() : null))
+      .then((payload) => {
+        if (cancelled || !payload) return;
+        const kpi = payload?.kpi ?? payload?.overview ?? {};
+        setLiveCounts({
+          aiAgentsActive: typeof kpi.aiAgentsActive === 'number' ? kpi.aiAgentsActive : undefined,
+          connectedSocialAccounts:
+            typeof kpi.connectedSocialAccounts === 'number' ? kpi.connectedSocialAccounts : undefined,
+        });
+      })
+      .catch(() => {
+        /* leave counts empty: an unknown count renders no badge at all */
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
 
   const handleNavClick = (id: ViewId) => {
     setActiveView(id);
@@ -254,9 +306,9 @@ function Sidebar() {
                             {isSidebarOpen && (
                               <span className="flex-1 text-left truncate">{item.label}</span>
                             )}
-                            {isSidebarOpen && item.badge && (
+                            {isSidebarOpen && badgeLabel(item.badge, liveCounts) && (
                               <Badge variant="secondary" className="text-[9px] px-1.5 py-0 h-4 bg-primary/10 text-primary border-0">
-                                {item.badge}
+                                {badgeLabel(item.badge, liveCounts)}
                               </Badge>
                             )}
                           </button>
