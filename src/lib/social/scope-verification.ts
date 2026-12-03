@@ -37,6 +37,8 @@ export const CORE_CONNECTION_SCOPES: Record<string, string[]> = {
   x: ['tweet.read', 'users.read', 'tweet.write'],
   tiktok: ['user.info.basic', 'video.publish'],
   pinterest: ['boards:read', 'pins:write'],
+  threads: ['threads_basic', 'threads_content_publish'],
+  telegram: [],
   hubspot: ['contacts'],
   stripe: ['read_only'],
   shopify: ['read_products'],
@@ -127,6 +129,21 @@ export async function verifyProviderGrant(params: {
         detail: fromToken
           ? 'Pinterest returned the granted scope list in the token response.'
           : 'Pinterest returned no scope list; verify app permissions in the developer portal.',
+      };
+    }
+    case 'threads': {
+      // The Threads token endpoint returns only access_token/user_id; it does
+      // not echo `scope`, so requested threads_* permissions must never be
+      // promoted to granted. Identity is provider-confirmed via /me, which also
+      // proves the token is live.
+      const identity = await threadsIdentity(params.accessToken);
+      return {
+        scopes: fromToken,
+        source: fromToken ? 'token_response' : 'unavailable',
+        identity,
+        detail: fromToken
+          ? 'Threads returned the granted scope list.'
+          : 'Threads returned no scope list; required threads_* permissions stay unverified until App Review grants them.',
       };
     }
     case 'linkedin': {
@@ -285,6 +302,25 @@ async function pinterestIdentity(accessToken: string) {
       id: data.id ? String(data.id) : data.username ? String(data.username) : null,
       name: data.business_name ? String(data.business_name) : null,
       handle: data.username ? String(data.username) : null,
+    };
+  } catch {
+    return null;
+  }
+}
+
+async function threadsIdentity(accessToken: string) {
+  try {
+    const res = await requestProviderJson('https://graph.threads.net/v1.0/me?fields=id,username', {
+      headers: { Authorization: `Bearer ${accessToken}`, Accept: 'application/json' },
+      timeoutMs: 10_000,
+    });
+    if (res.status !== 200) return null;
+    const data = (res.data ?? {}) as Record<string, any>;
+    if (!data.id) return null;
+    return {
+      id: String(data.id),
+      name: null,
+      handle: typeof data.username === 'string' ? data.username : null,
     };
   } catch {
     return null;

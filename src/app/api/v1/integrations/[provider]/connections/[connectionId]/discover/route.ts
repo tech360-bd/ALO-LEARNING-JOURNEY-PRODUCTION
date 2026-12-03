@@ -170,6 +170,10 @@ async function runDiscovery(
       return discoverTiktok(accessToken);
     case 'pinterest_boards':
       return discoverPinterest(accessToken);
+    case 'threads_account':
+      return discoverThreads(accessToken);
+    case 'telegram_bot':
+      return discoverTelegram(integration);
     case 'wordpress_site':
       return discoverWordPress(integration);
     case 'shopify_store':
@@ -451,6 +455,81 @@ async function discoverPinterest(accessToken: string | null) {
       type: 'pinterest_board',
       permission: 'owner',
     })),
+  };
+}
+
+async function discoverThreads(accessToken: string | null) {
+  if (!accessToken) return { error: 'no access token' };
+  // Threads is its own Graph surface (graph.threads.net), not the Facebook or
+  // Instagram Graph API. /me exposes the professional profile behind the token.
+  const res = await requestProviderJson(
+    'https://graph.threads.net/v1.0/me?fields=id,username,name,threads_profile_picture_url',
+    { headers: { Authorization: `Bearer ${accessToken}`, Accept: 'application/json' }, timeoutMs: 12_000 }
+  );
+  if (res.status < 200 || res.status >= 300) return { error: `threads HTTP ${res.status}` };
+  const data = (res.data ?? {}) as Record<string, any>;
+  if (!data.id) return { error: 'threads returned no user id' };
+  const handle = typeof data.username === 'string' ? data.username : null;
+  return {
+    threads_accounts: [
+      {
+        id: String(data.id),
+        name: handle ? `@${handle}` : data.name || String(data.id),
+        type: 'threads_account',
+        permission: 'publish',
+        metadata: { username: handle, profile_picture_url: data.threads_profile_picture_url ?? null },
+      },
+    ],
+  };
+}
+
+async function discoverTelegram(integration: IntegrationRecord) {
+  // Telegram has no OAuth. The operator stores a @BotFather bot token plus the
+  // target chat; discovery proves both by calling getMe and getChat server-side,
+  // so a stored token is never reported as a working channel without evidence.
+  const secretRow = integration.secrets.find((s) => s.kind === 'bot_token');
+  const chatRow = await db.integrationResource.findFirst({
+    where: { integrationId: integration.id, type: 'manual_field', resourceId: 'chat_id' },
+  });
+  if (!secretRow || !chatRow?.name) return { error: 'telegram credentials incomplete' };
+
+  const botToken = decryptSecret(secretRow.ciphertext);
+  const base = `https://api.telegram.org/bot${botToken}`;
+
+  const me = await requestProviderJson(`${base}/getMe`, { method: 'GET', timeoutMs: 10_000 });
+  const meData = (me.data ?? {}) as Record<string, any>;
+  if (me.status < 200 || me.status >= 300 || meData.ok !== true || !meData.result?.id) {
+    return { error: `telegram getMe failed (HTTP ${me.status})` };
+  }
+  const bot = meData.result as Record<string, any>;
+
+  // getChat confirms the bot can actually see the destination AND its type.
+  // A bot can resolve a chat it cannot post to, so the permission field records
+  // the discovered type rather than asserting administrator rights.
+  const chat = await requestProviderJson(`${base}/getChat?chat_id=${encodeURIComponent(chatRow.name)}`, {
+    method: 'GET',
+    timeoutMs: 10_000,
+  }).catch(() => ({ status: 0, data: null }) as { status: number; data: unknown });
+  const chatData = (chat.data ?? {}) as Record<string, any>;
+  if (chat.status < 200 || chat.status >= 300 || chatData.ok !== true || !chatData.result?.id) {
+    return {
+      error: `telegram getChat failed (HTTP ${chat.status}) — the bot must be a member/administrator of ${chatRow.name}`,
+      telegram_bots: [
+        { id: String(bot.id), name: `@${bot.username ?? bot.first_name}`, type: 'telegram_bot', permission: 'unverified' },
+      ],
+    };
+  }
+  const target = chatData.result as Record<string, any>;
+  return {
+    telegram_bots: [
+      {
+        id: String(target.id),
+        name: target.title || target.username || String(target.id),
+        type: 'telegram_chat',
+        permission: typeof target.type === 'string' ? target.type : 'channel',
+        metadata: { bot_id: bot.id, bot_username: bot.username ?? null, chat_type: target.type ?? null },
+      },
+    ],
   };
 }
 

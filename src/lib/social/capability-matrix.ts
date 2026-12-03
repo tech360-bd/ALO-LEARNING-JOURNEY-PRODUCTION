@@ -362,7 +362,11 @@ export const EXTENDED_SOCIAL_MATRIX: ExtendedPlatformCapability[] = [
     platform: "threads",
     label: "Threads",
     priorityOrder: 8,
-    oauthAvailable: false,
+    // OAuth is implemented as its OWN provider ("threads"), not through the Meta
+    // provider: Threads authorizes at threads.net, exchanges at graph.threads.net
+    // and uses its own app id/secret. The 1-hour token is upgraded to a 60-day
+    // long-lived token inside the callback.
+    oauthAvailable: true,
     requiredAccountType: "Threads Professional Profile",
     requiredScopes: ["threads_basic", "threads_content_publish"],
     appReviewRequired: true,
@@ -373,8 +377,9 @@ export const EXTENDED_SOCIAL_MATRIX: ExtendedPlatformCapability[] = [
     commentsAvailable: false,
     inboxAvailable: false,
     apiQuota: "Threads API 250 posts/24h",
-    knownRestrictions: "Catalog entry only; Threads OAuth flow not implemented yet.",
-    defaultStatus: "catalog_only",
+    knownRestrictions:
+      "OAuth + identity discovery implemented; publishing adapter not wired. Every threads_* permission requires Meta App Review before accounts outside your org can grant it.",
+    defaultStatus: "provider_review_required",
   },
   {
     platform: "telegram",
@@ -391,22 +396,20 @@ export const EXTENDED_SOCIAL_MATRIX: ExtendedPlatformCapability[] = [
     commentsAvailable: false,
     inboxAvailable: true,
     apiQuota: "30 messages/sec",
-    knownRestrictions: "Uses Bot API token via TELEGRAM_BOT_TOKEN (no OAuth).",
-    defaultStatus: "oauth_not_implemented",
+    knownRestrictions:
+      "No OAuth exists for Telegram. A bot token from @BotFather plus the target chat id are stored through the manual-credential path and proven with getMe/getChat; the dashboard never offers an OAuth button for it.",
+    defaultStatus: "catalog_only",
   },
 ];
 
 export async function getFullSocialCapabilityReport(companyId?: string) {
-  const [integrations, socialAccounts] = await Promise.all([
-    db.integration.findMany({
-      where: companyId ? { companyId } : {},
-      select: { provider: true, status: true, lastValidatedAt: true },
-    }),
-    db.socialAccount.findMany({
-      where: companyId ? { companyId } : {},
-      select: { platform: true, accountName: true, status: true, lastSyncedAt: true },
-    }),
-  ]);
+  // Only the canonical Integration ledger decides "connected". `SocialAccount`
+  // rows are display metadata with no credential behind them, so reading them
+  // here used to report a platform as connected on the strength of a seeded row.
+  const integrations = await db.integration.findMany({
+    where: companyId ? { companyId } : {},
+    select: { provider: true, status: true, lastValidatedAt: true },
+  });
 
   const checkedAt = new Date().toISOString();
   return EXTENDED_SOCIAL_MATRIX.map((entry) => {
@@ -417,12 +420,19 @@ export async function getFullSocialCapabilityReport(companyId?: string) {
         ? integrations.find((i) => (i.provider === "youtube" || i.provider === "google") && i.status === "connected")
         : integrations.find((i) => i.provider === entry.platform && i.status === "connected");
 
-    const acctMatch = socialAccounts.find(
-      (a) => a.platform.toLowerCase() === entry.platform.toLowerCase() && a.status === "active"
-    );
+    // A SocialAccount row is display metadata with no credential behind it, and
+    // an env var is not a verified connection. Connectivity comes only from the
+    // canonical Integration ledger, confirmed by a provider call.
+    const telegramIntegration =
+      entry.platform === "telegram"
+        ? integrations.find((i) => i.provider === "telegram" && i.status === "connected")
+        : undefined;
+    const threadsIntegration =
+      entry.platform === "threads"
+        ? integrations.find((i) => i.provider === "threads" && i.status === "connected")
+        : undefined;
 
-    const telegramConfigured = entry.platform === "telegram" && Boolean(process.env.TELEGRAM_BOT_TOKEN);
-    const connected = Boolean(providerMatch || acctMatch || telegramConfigured);
+    const connected = Boolean(providerMatch || telegramIntegration || threadsIntegration);
 
     let status: SocialImplementationStatus = entry.defaultStatus;
     if (connected) {
@@ -434,9 +444,11 @@ export async function getFullSocialCapabilityReport(companyId?: string) {
     return {
       ...entry,
       connected,
-      accountName: acctMatch?.accountName ?? null,
+      // Account identity comes from the verified integration, never from an
+      // unbacked SocialAccount metadata row.
+      accountName: connected ? entry.label : null,
       status,
-      lastTestedAt: (providerMatch?.lastValidatedAt ?? acctMatch?.lastSyncedAt)?.toISOString() ?? null,
+      lastTestedAt: (providerMatch?.lastValidatedAt ?? telegramIntegration?.lastValidatedAt ?? threadsIntegration?.lastValidatedAt)?.toISOString() ?? null,
       checkedAt,
     };
   });

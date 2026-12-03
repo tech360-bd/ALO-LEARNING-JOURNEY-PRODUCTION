@@ -27,6 +27,7 @@ import { db } from '@/lib/db';
 import { getSessionContext, unauthorized, badRequest, notFound, notConfigured, ok } from '@/lib/v1-middleware';
 import { getProvider, resolveOAuthClientId, getCallbackUrl } from '@/lib/providers';
 import { generateCodeVerifier, computeCodeChallenge, generateStateToken } from '@/lib/pkce';
+import { buildAuthorizationUrl, AuthorizationUrlError } from '@/lib/oauth-authorization-url';
 import { isEngineOrConnectionError } from '@/lib/db-fallback-policy.mjs';
 
 export const dynamic = 'force-dynamic';
@@ -75,7 +76,8 @@ async function startAuthorization(request: NextRequest, params: Promise<{ provid
     );
   }
 
-  // Build PKCE + state
+  // Build PKCE + state. X makes PKCE mandatory, so a provider that requires it
+  // must never be handed an authorize URL without a challenge.
   const codeVerifier = generateCodeVerifier();
   const codeChallenge = provider.supportsPkce ? computeCodeChallenge(codeVerifier) : '';
   const stateToken = generateStateToken();
@@ -105,23 +107,22 @@ async function startAuthorization(request: NextRequest, params: Promise<{ provid
     },
   });
 
-  // Build the provider's authorize URL
-  const authorizeUrl = new URL(provider.authorizeUrl!);
-  authorizeUrl.searchParams.set(providerSlug === 'tiktok' ? 'client_key' : 'client_id', clientId);
-  authorizeUrl.searchParams.set('redirect_uri', callbackUrl);
-  authorizeUrl.searchParams.set('response_type', 'code');
-  authorizeUrl.searchParams.set('state', stateToken);
-  if (provider.scopes.length > 0) {
-    authorizeUrl.searchParams.set('scope', provider.scopes.join(' '));
-  }
-  if (provider.supportsPkce) {
-    authorizeUrl.searchParams.set('code_challenge', codeChallenge);
-    authorizeUrl.searchParams.set('code_challenge_method', 'S256');
-  }
-  if (provider.authorizeUrl?.includes('accounts.google.com')) {
-    authorizeUrl.searchParams.set('access_type', 'offline');
-    authorizeUrl.searchParams.set('prompt', 'consent');
-    authorizeUrl.searchParams.set('include_granted_scopes', 'true');
+  // Build the provider's authorize URL. Pure function so the request shape is
+  // unit-tested per provider (delimiter, client param, PKCE, offline consent).
+  let authorizationUrl: string;
+  try {
+    authorizationUrl = buildAuthorizationUrl({
+      provider,
+      clientId,
+      redirectUri: callbackUrl,
+      state: stateToken,
+      codeChallenge,
+    });
+  } catch (error) {
+    if (error instanceof AuthorizationUrlError) {
+      return notConfigured(error.code, error.message);
+    }
+    throw error;
   }
 
   // Create a pending Integration row so the agent can poll its status
@@ -142,7 +143,7 @@ async function startAuthorization(request: NextRequest, params: Promise<{ provid
   });
 
   return ok({
-    authorization_url: authorizeUrl.toString(),
+    authorization_url: authorizationUrl,
     state_id: oauthState.id,
     expires_at: expiresAt.toISOString(),
     provider: providerSlug,

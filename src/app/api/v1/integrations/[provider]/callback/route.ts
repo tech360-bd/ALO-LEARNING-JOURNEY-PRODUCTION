@@ -185,11 +185,14 @@ async function handleCallback(request: NextRequest, params: Promise<{ provider: 
   const tokenHeaders: Record<string, string> = {
     'Content-Type': 'application/x-www-form-urlencoded', Accept: 'application/json',
   };
-  if (providerSlug === 'tiktok') {
+  // The registry decides, not the slug. A provider that authenticates the
+  // confidential client with HTTP Basic rejects a body client_secret (Pinterest,
+  // X) and TikTok names the pair client_key. Anything else uses form credentials.
+  if (provider.usesBasicAuthForToken) {
+    tokenHeaders.Authorization = `Basic ${Buffer.from(`${clientId}:${clientSecret}`).toString('base64')}`;
+  } else if (providerSlug === 'tiktok') {
     tokenBody.set('client_key', clientId);
     tokenBody.set('client_secret', clientSecret);
-  } else if (providerSlug === 'pinterest' || providerSlug === 'x') {
-    tokenHeaders.Authorization = `Basic ${Buffer.from(`${clientId}:${clientSecret}`).toString('base64')}`;
   } else {
     tokenBody.set('client_id', clientId);
     tokenBody.set('client_secret', clientSecret);
@@ -232,12 +235,54 @@ async function handleCallback(request: NextRequest, params: Promise<{ provider: 
   } catch {
     return buildCallbackRedirect(request, `${redirectBase}&provider=${safeProvider}&error=token_exchange`);
   }
-  const accessToken = typeof tokens.access_token === 'string' ? tokens.access_token : '';
-  const refreshToken = typeof tokens.refresh_token === 'string' ? tokens.refresh_token : undefined;
-  const expiresIn = typeof tokens.expires_in === 'number' ? tokens.expires_in : undefined;
+  let accessToken = typeof tokens.access_token === 'string' ? tokens.access_token : '';
+  let refreshToken = typeof tokens.refresh_token === 'string' ? tokens.refresh_token : undefined;
+  let expiresIn = typeof tokens.expires_in === 'number' ? tokens.expires_in : undefined;
 
   if (!accessToken) {
     return buildCallbackRedirect(request, `${redirectBase}&provider=${safeProvider}&error=no_access_token`);
+  }
+
+  // Some providers hand back only a short-lived token and require a second
+  // server-to-server call for the long-lived one (Threads: 1 hour → 60 days).
+  // Persisting the 1-hour token would produce a connection that dies in an hour
+  // with no refresh path, so the upgrade happens here and a failure is reported
+  // as a token exchange failure rather than a successful connection.
+  if (provider.longLivedToken) {
+    const upgradeUrl = new URL(provider.longLivedToken.url);
+    upgradeUrl.searchParams.set('grant_type', provider.longLivedToken.grantType);
+    upgradeUrl.searchParams.set('access_token', accessToken);
+    if (provider.longLivedToken.requiresClientSecret) {
+      upgradeUrl.searchParams.set('client_secret', clientSecret);
+    }
+    try {
+      const upgradeRes = await fetch(upgradeUrl, {
+        method: 'GET',
+        signal: AbortSignal.timeout(15_000),
+        redirect: 'error',
+        headers: { Accept: 'application/json' },
+      });
+      const upgradeRaw = await readLimitedStream(upgradeRes.body, 256 * 1024).catch(() => Buffer.alloc(0));
+      const upgraded = (() => {
+        try {
+          return JSON.parse(upgradeRaw.toString('utf8')) as Record<string, unknown>;
+        } catch {
+          return {} as Record<string, unknown>;
+        }
+      })();
+      if (!upgradeRes.ok || typeof upgraded.access_token !== 'string') {
+        console.error(`[integrations:${providerSlug}] long-lived token exchange failed`, upgradeRes.status);
+        return buildCallbackRedirect(request, `${redirectBase}&provider=${safeProvider}&error=token_exchange`);
+      }
+      accessToken = upgraded.access_token;
+      if (typeof upgraded.expires_in === 'number') expiresIn = upgraded.expires_in;
+      // A long-lived token that carries a refresh token supersedes the original.
+      if (typeof upgraded.refresh_token === 'string' && upgraded.refresh_token) {
+        refreshToken = upgraded.refresh_token;
+      }
+    } catch {
+      return buildCallbackRedirect(request, `${redirectBase}&provider=${safeProvider}&error=token_exchange`);
+    }
   }
 
   // Requested scopes are not evidence of granted scopes. Ask the provider what

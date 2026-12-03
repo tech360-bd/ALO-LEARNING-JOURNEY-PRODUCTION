@@ -33,7 +33,131 @@ import path from "node:path";
 const ROOT = path.resolve(import.meta.dirname, "..");
 const DASHBOARD = path.join(ROOT, "src/app/dashboard/page.tsx");
 const API_ROOT = path.join(ROOT, "src/app/api");
-const URL_LITERAL = /[`'"](\/api\/[A-Za-z0-9\-_./${}[\]]*)/g;
+/**
+ * Match `/api/...` inside a template literal, allowing NESTED `${...}` holes.
+ *
+ * A plain character-class regex (the previous version) stopped at the first `}`
+ * inside a hole, so a URL like
+ *   `/api/exams${subjectId ? `?subjectId=${subjectId}` : ""}`
+ * was truncated to `/api/exams${subjectId`, which resolves to nothing and
+ * produced a false "route does not exist" failure. The scanner tracks brace
+ * depth so nested templates survive intact.
+ */
+function scanApiUrls(source) {
+  const found = [];
+  const opener = /["'`]\/api\//g;
+  let m;
+  while ((m = opener.exec(source)) !== null) {
+    const start = m.index + 1; // first char after the quote
+    let i = start;
+    let depth = 0;
+    // Track which quote opened the enclosing literal so a nested template's
+    // backtick does not terminate the outer URL by accident.
+    const outerQuote = source[m.index];
+    while (i < source.length) {
+      const ch = source[i];
+      if (depth === 0 && ch === outerQuote) break;
+      if (depth === 0 && ch === "\n") break;
+      if (ch === "$" && source[i + 1] === "{") { depth += 1; i += 2; continue; }
+      if (depth > 0) {
+        if (ch === "{") { depth += 1; i += 1; continue; }
+        if (ch === "}") { depth -= 1; i += 1; continue; }
+        // Inside a hole, skip string literals wholesale (handles nested quotes
+        // and escaped characters without special-casing).
+        if (ch === '"' || ch === "'" || ch === "`") {
+          const q = ch;
+          i += 1;
+          while (i < source.length) {
+            if (source[i] === "\\") { i += 2; continue; }
+            if (source[i] === q) { i += 1; break; }
+            i += 1;
+          }
+          continue;
+        }
+        i += 1;
+        continue;
+      }
+      i += 1;
+    }
+    found.push({ "0": source.slice(m.index, i + 1), "1": source.slice(start, i), index: m.index });
+    opener.lastIndex = Math.max(i + 1, m.index + 1);
+  }
+  return found;
+}
+
+/**
+ * Replace every `${...}` hole with `x`, honouring nesting.
+ *
+ * `/\$\{[^}]*\}/g` stops at the first `}`, so a nested hole
+ * (`${a ? \`&b=${c}\` : ""}`) left trailing fragments like "` : \"\"}" in the
+ * path and produced phantom 404s. This walks the string and collapses each hole
+ * as a unit.
+ */
+function collapseHoles(url) {
+  let out = "";
+  let i = 0;
+  while (i < url.length) {
+    if (url[i] === "$" && url[i + 1] === "{") {
+      let depth = 0;
+      let j = i + 1;
+      while (j < url.length) {
+        if (url[j] === "{") depth += 1;
+        else if (url[j] === "}") {
+          depth -= 1;
+          if (depth === 0) break;
+        }
+        j += 1;
+      }
+      // A hole directly after "/" is a path segment, so it stands for one
+      // segment ("x"). Anything else is an optional query/suffix that expands
+      // to nothing when the filter is unset — collapsing those to "x" invented
+      // paths like `/api/examsxx` that no route could ever match.
+      out += out.endsWith("/") ? "x" : "";
+      i = j + 1;
+      continue;
+    }
+    out += url[i];
+    i += 1;
+  }
+  return out;
+}
+
+/** Balanced `${...}` holes, outermost only. */
+function extractHoles(url) {
+  const holes = [];
+  let i = 0;
+  while (i < url.length) {
+    if (url[i] === "$" && url[i + 1] === "{") {
+      let depth = 0;
+      const start = i + 2;
+      let j = i + 1;
+      while (j < url.length) {
+        if (url[j] === "{") depth += 1;
+        else if (url[j] === "}") {
+          depth -= 1;
+          if (depth === 0) break;
+        }
+        j += 1;
+      }
+      holes.push(url.slice(start, j).trim());
+      i = j + 1;
+      continue;
+    }
+    i += 1;
+  }
+  return holes;
+}
+
+function stripQuery(url) {
+  let depth = 0;
+  for (let i = 0; i < url.length; i += 1) {
+    const ch = url[i];
+    if (ch === "$" && url[i + 1] === "{") { depth += 1; i += 1; continue; }
+    if (ch === "}" && depth > 0) { depth -= 1; continue; }
+    if (ch === "?" && depth === 0) return url.slice(0, i);
+  }
+  return url;
+}
 
 function routeFiles(dir, out = []) {
   for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
@@ -128,10 +252,10 @@ function callsIn(file) {
   const mutations = mutationMethods(source);
   const unions = literalUnions(source);
   const calls = [];
-  const literals = [...source.matchAll(URL_LITERAL)];
+  const literals = scanApiUrls(source);
 
   literals.forEach((match, index) => {
-    const raw = match[1].split("?")[0];
+    const raw = stripQuery(match[1]);
     if (raw.endsWith("/") || raw === "/api" || raw === "/api/") return;
 
     const head = source.slice(Math.max(0, match.index - 400), match.index);
@@ -149,10 +273,10 @@ function callsIn(file) {
 
     const line = source.slice(0, match.index).split("\n").length;
     const view = path.basename(file, ".tsx");
-    const holes = [...raw.matchAll(/\$\{([^}]*)\}/g)].map((h) => h[1].trim());
+    const holes = extractHoles(raw);
     const urls = holes.some((h) => unions.has(h))
       ? expandUnions(raw, holes, unions)
-      : [raw.replace(/\$\{[^}]*\}/g, "x")];
+      : [collapseHoles(raw)];
 
     for (const url of urls) calls.push({ view, line, method, url });
   });
@@ -169,7 +293,7 @@ function expandUnions(raw, holes, unions) {
     const token = `\${${hole}}`;
     urls = urls.flatMap((url) => members.map((member) => url.replace(token, member)));
   }
-  return urls.map((url) => url.replace(/\$\{[^}]*\}/g, "x"));
+  return urls.map(collapseHoles);
 }
 
 const CALLS = mountedViews

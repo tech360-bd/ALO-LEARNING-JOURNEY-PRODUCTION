@@ -10,6 +10,15 @@ import {
   type DurationPresetKey,
   type VideoAspectKey,
 } from "@/lib/production/video-factory";
+import {
+  KID_TEACHING_SETS,
+  buildDeterministicKidScript,
+  buildKidPlatformPlan,
+  enhanceKidScriptWithAi,
+  validateKidScript,
+  type KidTeachingSet,
+} from "@/lib/production/kid-episodes";
+import { chainChat } from "@/lib/ai-chain";
 
 export async function GET() {
   const { response } = await requireOwnerOrResponse();
@@ -27,8 +36,16 @@ export async function POST(req: Request) {
   if (response) return response;
 
   const body = await req.json().catch(() => null);
-  if (!body || typeof body.projectId !== "string" || typeof body.scriptText !== "string") {
-    return NextResponse.json({ error: "projectId and scriptText are required." }, { status: 400 });
+  const isKidEpisode = body?.action === "kid_episode";
+  if (!body || (!isKidEpisode && (typeof body.projectId !== "string" || typeof body.scriptText !== "string"))) {
+    return NextResponse.json(
+      {
+        error: isKidEpisode
+          ? "kid_episode requires a teaching set."
+          : "projectId and scriptText are required.",
+      },
+      { status: 400 },
+    );
   }
 
   if (typeof body.provider === "string" && body.provider.trim()) {
@@ -42,6 +59,82 @@ export async function POST(req: Request) {
     body.subtitleMode === "bilingual" ? "bilingual" : body.subtitleMode === "en" ? "en" : "bn";
 
   try {
+    if (isKidEpisode) {
+      if (!KID_TEACHING_SETS.includes(body.set as KidTeachingSet)) {
+        return NextResponse.json(
+          { error: `unknown teaching set: ${String(body.set)}`, available: KID_TEACHING_SETS },
+          { status: 400 },
+        );
+      }
+      const set = body.set as KidTeachingSet;
+
+      // Deterministic script unless the caller supplies a candidate, which must
+      // pass curriculum validation before it can be rendered.
+      let script = buildDeterministicKidScript(set);
+      let scriptWarnings: string[] = [];
+
+      // AI rewriting is opt-in per request: it costs a model call, and the
+      // deterministic script is already publishable.
+      if (body.useAi === true) {
+        const enhanced = await enhanceKidScriptWithAi(set, async (messages) => {
+          const result = await chainChat(messages, { temperature: 0.7 });
+          return result.text;
+        });
+        if (enhanced) {
+          script = enhanced.script;
+          scriptWarnings.push(...enhanced.notes);
+        } else {
+          scriptWarnings.push("AI rewrite unavailable; using the reviewed script.");
+        }
+      }
+
+      if (body.candidateScript) {
+        const validated = validateKidScript(body.candidateScript, set);
+        if (validated.ok) script = validated.script;
+        else scriptWarnings = validated.errors;
+      }
+
+      const binaries = localMediaBinaries();
+      if (!binaries.ffmpeg || !binaries.ffprobe) {
+        // Never fake a render. Return the usable script and plan, with the real
+        // reason no MP4 exists.
+        return NextResponse.json(
+          {
+            set,
+            script,
+            plan: buildKidPlatformPlan(script),
+            rendered: false,
+            renderUnavailableReason:
+              "Local FFmpeg/FFprobe binaries are unavailable in this runtime environment.",
+            scriptWarnings,
+          },
+          { status: 503 },
+        );
+      }
+
+      const render = await renderLocalEducationalVideo({
+        projectId: `kid-${set}`,
+        title: script.titleEn,
+        scriptText: script.narrationLines.join(" "),
+        language: "bn",
+        subtitleMode: "bilingual",
+        bilingualCompanionScript: script.companionLines.join(" "),
+        aspect: body.aspect === "9:16" ? "9:16" : "16:9",
+        targetDurationSec: script.estimatedDurationSec,
+      });
+      return NextResponse.json(
+        {
+          set,
+          script,
+          plan: buildKidPlatformPlan(script),
+          rendered: true,
+          render,
+          scriptWarnings,
+        },
+        { status: 201 },
+      );
+    }
+
     if (body.action === "repurpose_multi_platform") {
       const renders = await repurposeVideoMultiPlatform({
         projectId: body.projectId.trim(),

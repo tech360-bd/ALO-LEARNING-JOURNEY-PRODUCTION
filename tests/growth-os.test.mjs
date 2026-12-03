@@ -169,8 +169,15 @@ test("Extended social matrix covers all 9 prioritized platforms with honest non-
   for (const required of ["facebook", "instagram", "youtube", "linkedin", "pinterest", "x", "tiktok", "threads", "telegram"]) {
     assert.ok(platforms.includes(required), `Missing ${required} in social capability matrix`);
   }
+  // Threads OAuth is implemented as its own provider, so the honest default is
+  // "provider review required" (every threads_* scope needs Meta App Review),
+  // not "catalog only / OAuth not implemented".
   const threads = EXTENDED_SOCIAL_MATRIX.find((p) => p.platform === "threads");
-  assert.equal(threads?.defaultStatus, "catalog_only");
+  assert.equal(threads?.oauthAvailable, true);
+  assert.equal(threads?.defaultStatus, "provider_review_required");
+  // Telegram has no OAuth surface at all; it is a bot token, not a Connect flow.
+  const telegram = EXTENDED_SOCIAL_MATRIX.find((p) => p.platform === "telegram");
+  assert.equal(telegram?.oauthAvailable, false);
 });
 
 test("Technical SEO audit fails closed against private/loopback SSRF URLs", async () => {
@@ -293,6 +300,12 @@ test("Google OAuth authorize URL requests offline refresh tokens and refresh/rev
     path.join(process.cwd(), "src/app/api/v1/integrations/[provider]/authorize/route.ts"),
     "utf8"
   );
+  // URL construction lives in a pure module (unit-tested in
+  // tests/oauth-authorization-url.test.mjs); the route delegates to it.
+  const authorizeUrlSrc = fs.readFileSync(
+    path.join(process.cwd(), "src/lib/oauth-authorization-url.ts"),
+    "utf8"
+  );
   const refreshSrc = fs.readFileSync(
     path.join(process.cwd(), "src/app/api/v1/integrations/[provider]/connections/[connectionId]/refresh/route.ts"),
     "utf8"
@@ -302,8 +315,9 @@ test("Google OAuth authorize URL requests offline refresh tokens and refresh/rev
     "utf8"
   );
 
-  assert.match(authorizeSrc, /access_type.*offline/);
-  assert.match(authorizeSrc, /prompt.*consent/);
+  assert.match(authorizeUrlSrc, /access_type.*offline/);
+  assert.match(authorizeUrlSrc, /prompt.*consent/);
+  assert.match(authorizeSrc, /buildAuthorizationUrl/);
   assert.match(refreshSrc, /getSessionContext/);
   assert.match(revokeSrc, /getSessionContext/);
   assert.equal(typeof refreshOAuthConnectionToken, "function");
