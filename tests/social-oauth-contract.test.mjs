@@ -130,10 +130,18 @@ test("Social Accounts opens the popup synchronously, correlates state, and never
 
 test("unconfigured publisher records local schedule without invoking simulated provider", () => {
   const src = read("src/app/api/v1/social/publish/route.ts");
-  const branch = src.slice(src.indexOf("if (!isPostizConfigured())"), src.indexOf("const claimed ="));
-  assert.ok(branch.includes("scheduled_local"));
-  assert.ok(branch.includes("published: false"));
-  assert.ok(!branch.includes("publishPost("));
+  // The transport decision now happens BEFORE the lease: Postiz (fan-out) or a
+  // native single-platform adapter. Whatever the shape, the no-transport branch
+  // must persist a LOCAL schedule and must not claim publication or call a provider.
+  const start = src.indexOf("const platforms: string[]");
+  const end = src.indexOf("const claimed =");
+  assert.ok(start > 0 && end > start, "the transport decision block must precede the lease");
+  const branch = src.slice(start, end);
+  assert.ok(branch.includes("scheduled_local"), "local schedule status");
+  assert.ok(branch.includes("published: false"), "must not claim publication");
+  assert.ok(!branch.includes("publishPost("), "must not call the provider transport");
+  assert.ok(!branch.includes("publishNatively("), "must not call the native transport");
+  assert.ok(branch.includes("hasNativeAdapter"), "native dispatch must be gated on adapter existence");
 });
 
 test("callback and authorize classify a datastore outage instead of a bare 500", () => {

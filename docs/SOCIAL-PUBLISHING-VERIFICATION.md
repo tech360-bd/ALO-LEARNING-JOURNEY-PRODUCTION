@@ -98,3 +98,71 @@ and *"publishing never reports provider activity when Postiz is absent"*.
 **No publishing feature is marked LIVE AND VERIFIED.** The correct status is
 PARTIAL: the state machine is honest and duplicate-safe; the last mile to a
 provider is unproven in this environment.
+
+---
+
+# Update 2026-12-03 — native per-platform transport wired
+
+**What changed.** Before this, `src/app/api/v1/social/publish/route.ts` only ever
+delegated to Postiz. The platform adapters (`facebook-adapter.ts`,
+`youtube-adapter.ts`, `tiktok-adapter.ts`) existed but were reachable only from
+`src/lib/production/jobs-and-growth.ts` — never from a publish button. So with
+Postiz unconfigured, a fully verified connection still could not publish.
+
+New module: **`src/lib/social/native-publisher.ts`** (`publishNatively`,
+`hasNativeAdapter`, `NATIVE_PLATFORMS`, `PLATFORMS_WITHOUT_ADAPTER`).
+
+## Transport selection (before the lease is taken)
+
+```
+Postiz configured?            → Postiz fan-out (unchanged)
+else multi-platform request   → 400 fanout_requires_postiz (retryable, nothing sent)
+else single platform with a
+     native adapter           → native transport through the verified connection
+else                          → scheduled_local, published:false (nothing sent)
+```
+
+The transport decision happens **before** `claimContentForPublish`, so a request
+that cannot be sent never consumes the content's publish lease.
+
+## Safety rules enforced by the dispatcher
+
+| Rule | Consequence |
+|---|---|
+| Integration must exist **and** `status === 'connected'` | otherwise `unsupported` — nothing sent |
+| Core scopes must be granted | otherwise `unsupported` with the missing scope names |
+| A resource of the platform's type must be **selected** | otherwise `unsupported` |
+| Token read from the encrypted vault | never a literal; a refresh is attempted first when `tokenExpiresAt` is near |
+| Platform must have an adapter | `linkedin`, `x`, `pinterest`, `threads`, `telegram` → `adapter_not_implemented` |
+| FB/YouTube/TikTok need a **local file** (they `fs.readFile`) | URL-only request → `media_file_required` |
+| Instagram needs a public **HTTPS** URL | otherwise `public_media_url_required` |
+| TikTok needs an explicit privacy level | otherwise `privacy_level_required`; `SELF_ONLY` if unaudited |
+| YouTube never defaults to `public` | defaults `private` |
+
+## Outcome classification
+
+| Provider response | Outcome | Route behaviour |
+|---|---|---|
+| 2xx **with** a provider post id | `accepted` | may be recorded `published` |
+| 2xx **without** an id | `unknown` | `outcome_unknown`, 202, **no auto-retry** |
+| explicit 4xx | `rejected` | 502, retryable |
+| 5xx / `httpStatus 0` (timeout) | `unknown` | 202, **no auto-retry** |
+| no adapter / precondition unmet | `unsupported` → route maps to `rejected` 400 | nothing sent |
+
+Evidence recorded on success now includes the transport-neutral `providerPostId`,
+`providerName`, `publishedVia` (`postiz` | `native`) and `operatorNote` (e.g. the
+YouTube Studio COPPA reminder, or TikTok's effective privacy level).
+
+## Tests
+
+`tests/native-publisher.test.mjs` — 11 tests, all passing. They assert the rules
+above, including that `accepted` is never returned without a provider post id, that
+a tenant with no verified connection publishes nothing, and that timeouts/5xx are
+classified `unknown`.
+
+## Status — still not "LIVE AND VERIFIED"
+
+The native transport is **implemented and unit-tested**, but **no post has been
+sent to any real provider**. It remains **PARTIAL**: the code path now exists and
+fails safe, but provider confirmation requires credentials, App Review and an
+approved test post.

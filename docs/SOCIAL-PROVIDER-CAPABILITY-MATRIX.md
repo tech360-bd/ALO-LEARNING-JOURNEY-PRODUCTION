@@ -16,15 +16,15 @@ No row here is a live verification — see `SOCIAL-OAUTH-IMPLEMENTATION-REPORT.m
 
 | Provider | Slug | OAuth | PKCE | Client auth | Scope separator | Discovery | Publish adapter | Status |
 |---|---|---|---|---|---|---|---|---|
-| Facebook Pages | `meta` | ✅ | n/a (Meta has no PKCE) | form `client_id`/`client_secret` | space | ✅ Pages + Page tokens | ✅ `facebook-adapter.ts` | **BLOCKED** — needs Meta App Review + creds |
-| Instagram | `meta` (IG accounts discovered per Page) | ✅ | n/a | form | space | ✅ `connected_instagram_account` per Page | ✅ Reels/media in `facebook-adapter.ts` | **BLOCKED** — needs App Review |
-| YouTube | `youtube` / `google` | ✅ | S256 | form | space | ✅ channel list | ✅ `youtube-adapter.ts` (resumable) | **BLOCKED** — needs Google OAuth client |
+| Facebook Pages | `meta` | ✅ | n/a (Meta has no PKCE) | form `client_id`/`client_secret` | space | ✅ Pages + Page tokens | ✅ `facebook-adapter.ts`, **wired to `/api/v1/social/publish`** (video) | **PARTIAL** — route wired + unit-tested; live send BLOCKED (App Review + creds) |
+| Instagram | `meta` (IG accounts discovered per Page) | ✅ | n/a | form | space | ✅ `connected_instagram_account` per Page | ✅ Reels/media, **wired to `/api/v1/social/publish`** | **PARTIAL** — route wired; live send BLOCKED |
+| YouTube | `youtube` / `google` | ✅ | S256 | form | space | ✅ channel list | ✅ resumable, **wired to `/api/v1/social/publish`** | **PARTIAL** — route wired; live send BLOCKED |
 | Google Business | `google` | ✅ | S256 | form | space | ✅ `business.manage` | ❌ | **PARTIAL** |
-| TikTok | `tiktok` | ✅ | S256 | form `client_key` | **comma** | ✅ creator info | ✅ `tiktok-adapter.ts`, privacy gated by `TIKTOK_CLIENT_AUDITED` | **BLOCKED** — needs audit for public posting |
+| TikTok | `tiktok` | ✅ | S256 | form `client_key` | **comma** | ✅ creator info | ✅ privacy-gated, **wired to `/api/v1/social/publish`** | **PARTIAL** — route wired; public posting BLOCKED pending audit |
 | LinkedIn | `linkedin` | ✅ | S256 | form | space | ✅ `organizationalEntityAcls` | ❌ publishing not wired | **BLOCKED** — Community Management API approval required |
-| X | `x` | ✅ | **required** S256 | **HTTP Basic** | space | ✅ `/2/users/me` | ❌ not wired | **PARTIAL** — read/discovery only |
-| Pinterest | `pinterest` | ✅ | S256 | **HTTP Basic** | **comma** | ✅ boards | ❌ not wired | **PARTIAL** |
-| Threads | `threads` | ✅ | n/a (Meta has no PKCE) | form | **comma** | ✅ `graph.threads.net /me` | ❌ not wired | **PARTIAL** — OAuth + identity work; `threads_*` needs App Review |
+| X | `x` | ✅ | **required** S256 | **HTTP Basic** | space | ✅ `/2/users/me` | ❌ no adapter (`adapter_not_implemented`) | **PARTIAL** — read/discovery only |
+| Pinterest | `pinterest` | ✅ | S256 | **HTTP Basic** | **comma** | ✅ boards | ❌ no adapter | **PARTIAL** |
+| Threads | `threads` | ✅ | n/a (Meta has no PKCE) | form | **comma** | ✅ `graph.threads.net /me` | ❌ no adapter | **PARTIAL** — OAuth + identity work; `threads_*` needs App Review |
 | Telegram | `telegram` | ❌ **no OAuth exists** | n/a | Bot token (manual) | n/a | ✅ `getMe` + `getChat` | ❌ not wired | **PARTIAL** — connection provable; no publish adapter |
 | WhatsApp Business | `meta` | ✅ | n/a | form | space | ✅ `meta_whatsapp` discoverer | ❌ | **PARTIAL** |
 | HubSpot | `hubspot` | ✅ | S256 | form | space | ✅ | ❌ | **PARTIAL** |
@@ -59,3 +59,13 @@ No row here is a live verification — see `SOCIAL-OAUTH-IMPLEMENTATION-REPORT.m
 | Pinterest pin creation | Same — no adapter, so no publish button claims success. |
 | Threads publishing | Adapter absent; `threads_content_publish` also needs App Review. |
 | Telegram publishing | No adapter. The connection (bot token + chat) is provable; posting is not claimed. |
+
+## Publishing transport (added 2026-12-03)
+
+`facebook`, `instagram`, `youtube` and `tiktok` are now reachable from
+`POST /api/v1/social/publish` through `src/lib/social/native-publisher.ts`, so a
+verified connection can publish **without** Postiz. Multi-platform fan-out still
+requires Postiz.
+
+`linkedin`, `x`, `pinterest`, `threads` and `telegram` deliberately return
+`adapter_not_implemented` — they never report a publication.
