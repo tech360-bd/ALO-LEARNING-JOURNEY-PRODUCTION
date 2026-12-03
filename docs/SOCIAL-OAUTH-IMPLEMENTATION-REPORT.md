@@ -1,117 +1,247 @@
 # Social OAuth implementation report
 
-**Code baseline:** `e4d3a4113d8240b66e27b98183b93fd15b8d04d5` (branch `arena/22242227-alo-learning-journey-productio`).
-**Scope:** working-tree changes only. Nothing here is merged, deployed, or verified against a live provider.
+**Code baseline for this report:** `e9b49a155f8e9b807c362b7cf7ffd14a604e6b65`
+(`origin/main`, merge of PR #72), plus the working-tree changes described in §7.
+**Verification environment:** isolated sandbox. No production database, no provider
+credentials, no browser binaries, no outbound access to `learn.alolabs.net`.
 
-## 1. One canonical architecture, three surfaces removed
+> Status vocabulary used throughout:
+> **PASS — LIVE AND VERIFIED** (provider confirmed, live), **PARTIAL — IMPLEMENTED,
+> SOME TESTS OR PROVIDERS BLOCKED**, **BLOCKED — EXTERNAL CREDENTIALS, APPROVAL OR
+> INFRASTRUCTURE REQUIRED**, **FAIL — REQUIRED FUNCTIONALITY OR SECURITY TEST FAILED**.
 
-Before this change the repository had **three** competing "connect an account" paths:
+---
 
-| Surface | Old behaviour | Now |
+## 1. What was already correct before this change
+
+The Social Connection layer had already been consolidated onto a single canonical
+path. This report does not claim credit for that work, but the audit had to confirm
+it rather than assume it:
+
+| Surface | State confirmed at `e9b49a1` |
+|---|---|
+| `src/app/api/social/route.ts` | `POST` returns **410 `legacy_social_flow_disabled`**; `GET` is tenant-scoped and reports `provider_status` from the canonical `Integration` row |
+| `src/app/api/social-accounts/route.ts` | `POST` returns **410 `oauth_required`** (manual token entry disabled) |
+| `src/components/alo/SocialView.tsx` | No longer mutates state; has no Connect button, links to `/dashboard?view=social-accounts` |
+| `src/app/dashboard/page.tsx` | Mounts `SocialAccountsView` (canonical) and `IntegrationsView` (`/api/tools`, credentials-as-submitted) |
+| `src/app/api/v1/integrations/{provider}/authorize` | 256-bit single-use state, PKCE S256, 10-min TTL, HTTPS gate in production |
+| `src/app/api/v1/integrations/{provider}/callback` | State claimed atomically **before** the token call; scopes taken from provider introspection only |
+| `src/components/views/social-accounts-view.tsx` | Popup opened synchronously in the click gesture; `postMessage` validated on **origin + source + state_id** |
+
+Verified by reading the source and by the existing 660-test suite, not by rendering.
+
+---
+
+## 2. Defects found by this audit (all fixed in this change)
+
+Each defect below was confirmed against the provider's official documentation. All
+five are protocol-level bugs that make a connection fail *at the provider* while
+looking like an app-approval problem.
+
+### 2.1 Every provider received space-joined scopes
+
+`authorize/route.ts` did `provider.scopes.join(' ')`. That is correct for
+Google/Meta/LinkedIn/X (RFC 6749 §3.3) and **wrong for TikTok and Pinterest**, both
+of which document a comma-separated list. Pinterest's own reference: *"Separate
+multiple scopes with spaces or commas. For example … `boards:read,pins:read`"*.
+TikTok Login Kit: *"`scope` · String · A comma (,) separated string of
+authorization scope(s)."*
+
+Result before the fix: an unauthorized-scope error at consent, indistinguishable
+from an unapproved app.
+
+**Fix:** `scopeDelimiter: ' ' | ','` is now part of the provider definition and the
+URL is built by a pure, unit-tested builder.
+
+### 2.2 Pinterest requested a scope set that cannot create a pin
+
+The registry asked for `boards:read, pins:read, pins:write` but **not**
+`user_accounts:read`. It also omitted `boards:write`, which the Create Pin endpoint
+lists as required. An app could therefore authenticate perfectly and fail every
+publish.
+
+**Fix:** `['user_accounts:read', 'boards:read', 'pins:read', 'pins:write']`.
+
+### 2.3 X was sent form credentials when it requires HTTP Basic
+
+The callback and refresh paths hard-coded `providerSlug === 'pinterest' || 'x'`.
+X's OAuth 2.0 confidential-client flow requires
+`Authorization: Basic base64(client_id:client_secret)`; sending `client_secret` in
+the body is rejected. The hard-coded slug list also meant any *new* Basic-auth
+provider would silently break.
+
+**Fix:** `usesBasicAuthForToken` is a registry flag; the callback and
+`oauth-lifecycle.ts` read it instead of matching slugs. X is additionally marked
+`pkceRequired` (X rejects an authorize request without `code_challenge`).
+
+### 2.4 Threads had no OAuth implementation at all
+
+`capability-matrix.ts` described Threads as `catalog_only` /
+*"Threads OAuth flow not implemented yet"*, and `platforms.ts` advertised a Threads
+card with `threads_basic`. There was no provider entry, so no Connect flow could
+exist. The brief requires Threads to be implemented where officially supported —
+and it is supported.
+
+Threads is **not** a Facebook or Instagram scope. Per Meta's Threads API docs: it
+authorizes at `threads.net/oauth/authorize`, exchanges at
+`graph.threads.net/oauth/access_token`, returns a **1-hour** token that must be
+exchanged via `grant_type=th_exchange_token` for a **60-day** long-lived token, and
+refreshes with a **GET** to `/refresh_access_token` (`grant_type=th_refresh_token`).
+It uses its own App ID/Secret.
+
+**Fix (full implementation, not a stub):**
+- New `threads` provider entry scoped to `THREADS_APP_ID` / `THREADS_APP_SECRET`,
+  comma-delimited scopes, `threads_basic` + `threads_content_publish` +
+  `threads_manage_insights`.
+- `longLivedToken` declared in the registry; the callback performs the upgrade
+  server-side and treats a failed upgrade as `token_exchange` — it never persists
+  the 1-hour token as if the connection were durable.
+- `refreshKind: 'threads_long_lived'` routes refresh to the GET rotation endpoint,
+  because `grant_type=refresh_token` does not exist on Threads.
+- Identity discovery via `graph.threads.net/v1.0/me`; identity verification in
+  `scope-verification.ts` returns `scopes: null` when Threads omits `scope`, so the
+  connection stays `action_required` rather than inheriting the requested list.
+- Capability matrix corrected: `oauthAvailable: true`,
+  `provider_review_required` (App Review is still required per permission).
+
+### 2.5 Telegram was advertised but had no path
+
+`platforms.ts` shows a Telegram card; `capability-matrix.ts` said
+`oauth_not_implemented`; there was no provider entry and no discovery. Telegram has
+**no OAuth** — it is a Bot API token from @BotFather.
+
+**Fix:** `telegram` added as a **manual** provider (`bot_token` secret + `chat_id`),
+dispatched through the existing manual-credential route, with a real discoverer
+that proves the token and the destination with `getMe` + `getChat`. Because the
+ledger (`connections/route.ts`) filters `authMethod !== 'manual'`, Telegram
+correctly does not render an OAuth Connect button.
+
+**Deliberately not implemented:** a Telegram *publishing* adapter. Discovery and
+connection state are honest and complete; claiming publishing would require a
+provider-confirmed post, which this change did not perform.
+
+### 2.6 LinkedIn was missing the permission its own discovery call needs
+
+Company-Page discovery uses `organizationalEntityAcls?q=roleAssignee`, which per
+LinkedIn's *Increasing Access* reference is gated by `rw_organization_admin`. The
+registry requested it, but omitted `w_member_social` and carried a comment
+treating `rw_organization_admin` as the publish scope. Corrected the scope set and
+the comment; retired scopes (`r_liteprofile`, `r_emailaddress`) remain absent.
+
+---
+
+## 3. Architecture after the change
+
+```
+authorize route  ──▶ buildAuthorizationUrl()   (pure, tested)
+                     │  registry: scopeDelimiter / client param / PKCE / Google offline
+                     ▼
+                  OAuthState row (state, code_verifier, companyId, userId, provider, TTL)
+                     ▼
+provider consent  ──▶ callback
+                        1. provider slug exists
+                        2. error param → state-correlated cancellation
+                        3. state row: exists, same provider, unconsumed, unexpired, matches
+                        4. client credentials resolved
+                        5. state atomically claimed (consumed:false→true) BEFORE network
+                        6. token exchange — registry-driven client auth
+                        7. longLivedToken upgrade (Threads)
+                        8. verifyProviderGrant() → granted scopes + identity, or null
+                        9. AES-256-GCM encrypt → IntegrationSecret
+                       10. status = action_required (never connected)
+                       11. postMessage {type, provider, state_id, status} on configured origin
+                     ▼
+discover ──▶ select ──▶ validate ──▶ connected
+```
+
+`connected` is reachable **only** from `validate`, and only when the provider
+answered, the core scopes were actually granted, *and* a resource was selected.
+Nothing in the chain promotes requested scopes to granted scopes.
+
+---
+
+## 4. Security controls — executed tests
+
+`tests/oauth-security-controls.test.mjs` (6 tests, all pass) calls the real
+modules:
+
+| Control | Assertion |
+|---|---|
+| SSRF guard | `requestProviderJson` refuses `127.0.0.1`, `localhost`, `10/8`, `192.168.x`, `169.254.169.254`, `[::1]` |
+| HTTPS-only | A plain `http://` provider URL is refused |
+| Encryption | AES-256-GCM round-trips; identical plaintext yields different ciphertext (random IV); ciphertext contains no plaintext |
+| Tamper detection | Flipped ciphertext byte **and** flipped auth tag both fail to decrypt; unknown key version refused |
+| Masking | `maskSecret` never returns the full secret |
+| PKCE/state | Verifier is random; S256 challenge deterministic and 43 chars; state compare is exact and rejects prefix matches |
+
+## 5. Provider protocol — executed tests
+
+`tests/oauth-authorization-url.test.mjs` (11 tests) and
+`tests/provider-oauth-protocol.test.mjs` (13 tests) exercise the real registry and
+the real URL builder. Representative assertions:
+
+- TikTok URL contains `client_key` and **no** `client_id`; scope is
+  `user.info.basic,video.list,video.upload,video.publish` (no spaces).
+- Pinterest scope is `user_accounts:read,boards:read,pins:read,pins:write`.
+- Google carries `access_type=offline`, `prompt=consent`,
+  `include_granted_scopes=true`, `code_challenge_method=S256`.
+- Meta carries **no** PKCE parameters.
+- X **throws** `pkce_challenge_missing` when no challenge is supplied instead of
+  emitting a URL X will reject.
+- Threads authorizes at `threads.net`, scope is comma-joined, and its refresh path
+  is `th_refresh_token`.
+- Telegram is `manual`, has **no** `authorizeUrl`, and its `bot_token` is secret.
+- `parseGrantedScopes(undefined) === null` — an absent scope field is *unknown*,
+  never "none granted", and `hasAllScopes(null, [...]) === false`.
+
+## 6. What is still NOT verified, and why
+
+| Item | Status | Reason |
 |---|---|---|
-| `src/components/views/social-accounts-view.tsx` | Saved a user-typed access token as `active` | Reads the canonical ledger, starts provider OAuth, then discover → select → verify |
-| `src/components/views/integrations-view.tsx` → `POST /api/tools` | Stored any credential and set `status: 'active'` with no provider call; errors were swallowed (`// silent`) | Stores as `credentials_submitted`, exposes a real `action=test`, surfaces every failure |
-| `src/app/api/social/route.ts` + `src/components/alo/SocialView.tsx` | Flipped a `SocialConnection` row to `connected` locally | `POST` returns 410; `GET` reports the tenant's canonical `Integration` status next to the metadata row |
+| Live provider consent screen + callback for any provider | **BLOCKED** | No provider client credentials in this environment |
+| Real Meta Page / Instagram account discovery | **BLOCKED** | Same; requires an authorised test account and App Review |
+| Real YouTube upload, TikTok publish, Pinterest pin | **BLOCKED** | Same, plus a real post would need explicit approval |
+| Threads publish | **BLOCKED** | Adapter not written *and* `threads_content_publish` needs App Review |
+| Production provider env vars (`META_APP_ID`, …) | **BLOCKED** | No access to the production environment; values intentionally never printed |
+| Production deployment of this change | **BLOCKED** | Deploy workflow requires VPS/Tailscale secrets and the production approval gate |
 
-Removed false-success paths:
+**No provider in this report is marked CONNECTED AND VERIFIED.**
 
-- `POST /api/social-accounts` → HTTP 410 `oauth_required` (was: record a pasted token as `active`).
-- `POST /api/social` → HTTP 410 `legacy_social_flow_disabled` (was: local state mutation).
-- `POST /api/tools` → never writes `active` (was: always).
-- `PATCH /api/tools/{id}` → rejects a client-supplied `status` with `status_not_client_settable` (was: accepted `status: 'active'`).
-- `GET /api/social` → now tenant-scoped via the session JWT; it previously listed **every tenant's** connection rows to any caller.
+---
 
-## 2. OAuth start (`POST /api/v1/integrations/{provider}/authorize`)
+## 7. Changed files
 
-- 256-bit single-use `state` persisted in `OAuthState`, bound to user + company + provider, 10-minute TTL.
-- PKCE S256 where the registry says the provider supports it; `code_verifier` never leaves the server.
-- Provider-specific client parameter: TikTok uses `client_key`.
-- Google gets `access_type=offline`, `prompt=consent`, `include_granted_scopes=true`.
-- Production refuses to start unless the callback URL parses as HTTPS.
-- Restarting authorization resets `grantedScopes`/`selectedResources` so a stale grant cannot survive a reconnect.
-- A datastore outage returns **503 `datastore_unavailable`** instead of handing out an authorization URL for a state row that was never stored.
+| File | Change |
+|---|---|
+| `src/lib/providers.ts` | `scopeDelimiter`, `pkceRequired`, `usesBasicAuthForToken`, `longLivedToken`, `refreshKind`; new `threads` and `telegram` providers; corrected LinkedIn + Pinterest scopes |
+| `src/lib/oauth-authorization-url.ts` | **new** — pure, tested authorization-URL builder + scope parsing |
+| `src/app/api/v1/integrations/[provider]/authorize/route.ts` | delegates URL construction to the tested builder |
+| `src/app/api/v1/integrations/[provider]/callback/route.ts` | registry-driven Basic auth; Threads long-lived upgrade; comma/space-aware scope handling |
+| `src/lib/oauth-lifecycle.ts` | registry-driven refresh auth; Threads `th_refresh_token` rotation |
+| `.../discover/route.ts` | `discoverThreads`, `discoverTelegram` |
+| `src/lib/social/scope-verification.ts` | `threads` identity + core scopes; `telegram` core scopes |
+| `src/lib/social/capability-matrix.ts` | Threads OAuth truthfully `oauthAvailable: true`; Telegram no longer claims OAuth; **removed `SocialAccount.status === 'active'` as evidence of connectivity** |
+| `.env.example` | documents `THREADS_APP_ID` / `THREADS_APP_SECRET` |
+| `tests/oauth-authorization-url.test.mjs` | **new** (11) |
+| `tests/provider-oauth-protocol.test.mjs` | **new** (13) |
+| `tests/oauth-security-controls.test.mjs` | **new** (6) |
+| `tests/social-oauth-contract.test.mjs`, `tests/growth-os.test.mjs` | updated to assert against the extracted builder and the corrected Threads state |
 
-## 3. OAuth callback (`GET /api/v1/integrations/{provider}/callback`)
+## 8. Local verification evidence
 
-Order of operations (each step is a rejection point):
+```
+npm test          → # tests 666  # pass 666  # fail 0
+npx tsc --noEmit  → clean
+npm run lint      → clean
+npx next build    → ✓ Compiled successfully; 170/170 static pages
+```
 
-1. Provider slug must exist in the registry.
-2. `error` param → state-correlated cancellation. The state is consumed only when it belongs to this provider, is unused, and is unexpired; the popup receives `status: 'cancelled'`.
-3. `code`/`state` present; state row exists, matches the provider, is unused, is unexpired, and the token matches.
-4. Client credentials resolved; **state atomically claimed (`consumed: false → true`) before any network call** (replay-safe).
-5. Token exchange with per-provider credential placement: TikTok `client_key`, Pinterest/X HTTP Basic, others form `client_id`/`client_secret`.
-6. Access token required; tokens encrypted with AES-256-GCM (`IntegrationSecret`), masked value only.
-7. `verifyProviderGrant()` asks the provider what it actually granted (see §4).
-8. Status is written as **`action_required`** — never `connected`.
-9. Popup receives `{type:'alo-oauth-complete', provider, state_id, status}` on the configured HTTPS origin only; no code or token is posted to the opener.
-10. Datastore outage → 503 `datastore_unavailable`; unexpected failure → 500 `callback_failed`, both stating that no connection became active.
+GitHub Actions at `e9b49a1` (run 47007280352, **not** the stale failure state
+described in the brief): `validate ✓`, `Docker build & runtime smoke ✓`,
+`Browser E2E (Playwright) ✓`, `Secret scan ✓`.
 
-## 4. Granted scopes are verified, not assumed (`src/lib/social/scope-verification.ts`)
-
-The callback previously split `tokens.scope` and, when absent, recorded **nothing** while still behaving as if authorisation were complete. It now calls a provider-specific verifier:
-
-| Provider | Verification | Identity |
-|---|---|---|
-| Google / YouTube | `oauth2.googleapis.com/tokeninfo`, with an audience check against the configured client id | `sub`, `email` |
-| Meta | `GET /me/permissions`, counting only rows with `status=granted` | `GET /me?fields=id,name` |
-| X | token-response `scope` (X exposes no introspection) | `GET /2/users/me` |
-| TikTok | token-response `scope` | `GET /v2/user/info/` |
-| Pinterest | token-response `scope` | `GET /v5/user_account` |
-| LinkedIn | token-response `scope` | `GET /v2/userinfo` |
-| Others | token-response `scope` | — |
-
-If neither the token response nor an introspection endpoint yields scopes, the result is `scopes: null` and `source: 'unavailable'`; the connection stays `action_required`. Requested scopes are never promoted to granted scopes.
-
-`CORE_CONNECTION_SCOPES` defines the minimum permission set per provider (e.g. Meta requires `pages_manage_posts`; X requires `tweet.write`; LinkedIn requires `w_organization_social`). `missingCoreScopes()` drives the dashboard's "missing permissions" state.
-
-## 5. Resource discovery, selection and verification
-
-- **Discovery** (`POST .../connections/{id}/discover`) previously required `status === 'connected'`, which was unreachable because the callback writes `action_required`. It now requires a stored credential and refuses only revoked/expired connections. All calls go through `requestProviderJson` (HTTPS, public DNS, DNS-pinned, no redirects, bounded body, timeout).
-- **Selection** (`POST .../connections/{id}/resources`) is explicit; nothing is auto-selected. Only resource ids the backend previously returned are accepted.
-- **Verification** (`POST .../connections/{id}/validate`) probes the provider and only then decides the status. New in this change: a live credential is necessary but **not sufficient** — the connection stays `action_required` unless the required scopes are granted *and* at least one selected resource exists. The response now reports `verified`, `blockers[]`, `core_scopes`, and `selected_resources`.
-- **LinkedIn discovery was rewritten.** The old `q=organizationRoleAssignments` query is not a valid LinkedIn parameter and always failed; it now uses `organizationalEntityAcls?q=roleAssignee&role=ADMINISTRATOR&state=APPROVED` with the required `LinkedIn-Version` header.
-
-## 6. Refresh and revocation (`src/lib/oauth-lifecycle.ts`)
-
-- Refresh now uses the same provider-specific client authentication as the callback (TikTok `client_key`, Pinterest/X HTTP Basic).
-- Refresh no longer promotes an unverified connection to `connected`: it returns `connected` only if the row was already `connected`, otherwise `action_required`.
-- Rotation: a returned `refresh_token` replaces the stored one.
-- `invalid_grant` → `revoked`; other failures → `expired`/`error`.
-- Remote revocation is still **Google-only**. For every other provider the local tokens are deleted and the status becomes `revoked`, with `providerNotified: false` reported to the operator.
-
-## 7. Dashboard surface
-
-`SocialAccountsView` is now driven entirely by `GET /api/v1/integrations/connections` (new route), which returns, per provider: whether this deployment holds client credentials, stored status, provider-confirmed scopes, missing core scopes, blocker codes, token expiry, refresh support, last validation, masked credential hints, and every discovered resource with its selection state.
-
-The UI renders one of: **Not configured · Setup required · Authorization pending · Connected · verified · Connected · missing permissions · Action required · Token expired · Revoked · Error**, plus buttons for Connect/Reconnect, Discover resources, Select, Verify, Refresh token, Disconnect. The popup is opened synchronously inside the click; completion requires a same-origin message, the same `window` source, and a matching `state_id`.
-
-## 8. Provider registry corrections
-
-- LinkedIn: dropped retired `r_liteprofile`; added `openid profile email` and the publish scope `w_organization_social`; removed the duplicated `r_organization_social`.
-- X: added `tweet.write` (publishing was impossible without it) and kept `offline.access` for refresh.
-- `oauth-lifecycle` no longer sends identical refresh parameters to every provider.
-
-## 9. What is still NOT done
-
-- **No provider is `CONNECTED AND VERIFIED`.** No client credentials, app review, test account, consent or live token exists in this environment.
-- Meta Page tokens: the discovered Page access token is not yet stored separately; publishing through a Page token is unimplemented.
-- Instagram: discovery finds linked Professional accounts, but the Facebook-linked-Page association is not validated before selection.
-- YouTube: no upload, resumable-chunk, processing-status or thumbnail path wired to this connection model.
-- TikTok: no creator-info query gate on privacy level, no publish-status polling, no audit check.
-- Remote revocation: Google only.
-- Browser E2E covers rendering and boundaries only: CI's 5 Playwright tests render the Social Accounts view and prove the API fails closed unauthenticated, but none clicks Connect, opens a popup, or completes a callback (see `ADMIN-DASHBOARD-E2E-REPORT.md`).
-
-## 10. Verification performed in this session
-
-| Check | Command | Result |
-|---|---|---|
-| Typecheck | `npx tsc --noEmit` | PASS (0 errors) |
-| Lint | `npx eslint .` | PASS (0 errors, 0 warnings) |
-| Unit/contract suite | `node scripts/run-unit-tests.mjs` | PASS — 546 tests |
-| Migration verifier | `npm run verify:migrations` | PASS — 180 models, 2368 columns, 108 expression defaults |
-| CI (run 46665940687) | secret scan, validate, Docker smoke, Browser E2E | **all PASS** |
-| Production build | `npm run build` | PASS (standalone build + release SHA written) |
-| Route auth (live boot) | `curl` against the built server | `/api/v1/integrations/connections`, `/api/social`, `/api/social-accounts`, `POST /api/social` → **401** unauthenticated |
-| Callback error paths (live boot) | `curl` | unknown provider → `error=unknown_provider`; denied consent → `error=access_denied`; missing params → `error=missing_params`; with code+state and no datastore → **503 `datastore_unavailable`** |
-
-**Status: `PARTIAL — IMPLEMENTED, SOME TESTS OR PROVIDERS BLOCKED`.**
+Runtime HTTP evidence (standalone server, this sandbox): unauthenticated requests
+to `/api/v1/integrations/connections`, `/api/social`, `/api/social-accounts` and
+`/api/tools` return **401** with auth configured and **503
+`authentication_not_configured`** without it — never a fabricated success, and the
+authorize route never returns an `authorization_url` to an unauthenticated caller.

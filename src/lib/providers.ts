@@ -37,6 +37,8 @@ export type ResourceDiscoverer =
   | 'x_account'
   | 'tiktok_account'
   | 'pinterest_boards'
+  | 'threads_account'
+  | 'telegram_bot'
   | 'wordpress_site'
   | 'shopify_store'
   | 'stripe_account'
@@ -62,8 +64,44 @@ export interface ProviderDefinition {
   tokenUrl?: string;
   /** OAuth scopes required for the discovery API surface to work */
   scopes: string[];
+  /**
+   * How the authorize endpoint expects multiple scopes joined.
+   *
+   * RFC 6749 §3.3 specifies a space-separated list, and Google/Meta/LinkedIn/X
+   * follow it. TikTok and Pinterest do NOT: both document a comma-separated
+   * list (`scope=user.info.basic,video.list`). Sending spaces to those two
+   * produces an unauthorized-scope error instead of a consent screen, which is
+   * indistinguishable from "the app is not approved" — so the delimiter is part
+   * of the provider definition, not a constant in the route.
+   */
+  scopeDelimiter: ' ' | ',';
   /** Whether PKCE (RFC 7636) is supported */
   supportsPkce: boolean;
+  /**
+   * Whether PKCE is mandatory. X rejects an authorization request without
+   * `code_challenge` — a missing verifier is a hard failure, not a degraded
+   * path, so the route refuses to build such a URL.
+   */
+  pkceRequired?: boolean;
+  /**
+   * Whether the token endpoint authenticates the client with HTTP Basic
+   * (`Authorization: Basic base64(id:secret)`) instead of form fields.
+   * Pinterest and X require Basic for confidential clients; sending
+   * `client_secret` in the body to them fails.
+   */
+  usesBasicAuthForToken?: boolean;
+  /**
+   * Providers that issue only a short-lived token at the token endpoint and
+   * require a second server-to-server call for a long-lived one (Threads:
+   * 1 hour → 60 days). Performed inside the callback, never in the browser.
+   */
+  longLivedToken?: { url: string; grantType: string; requiresClientSecret: boolean };
+  /**
+   * Non-standard refresh. Threads rotates a long-lived token with a GET to a
+   * dedicated endpoint rather than the standard `grant_type=refresh_token`
+   * grant, so the standard refresh body cannot be reused.
+   */
+  refreshKind?: 'standard' | 'threads_long_lived';
   /** Env var holding the OAuth client_id */
   clientIdEnv?: string;
   /** Env var holding the OAuth client_secret */
@@ -108,6 +146,7 @@ export const PROVIDERS: Record<string, ProviderDefinition> = {
       'openid',
       'email',
     ],
+    scopeDelimiter: ' ',
     supportsPkce: true,
     clientIdEnv: 'GOOGLE_OAUTH_CLIENT_ID',
     clientSecretEnv: 'GOOGLE_OAUTH_CLIENT_SECRET',
@@ -128,6 +167,7 @@ export const PROVIDERS: Record<string, ProviderDefinition> = {
       'https://www.googleapis.com/auth/youtube.force-ssl',
       'https://www.googleapis.com/auth/yt-analytics.readonly',
     ],
+    scopeDelimiter: ' ',
     supportsPkce: true,
     clientIdEnv: 'GOOGLE_OAUTH_CLIENT_ID',
     clientSecretEnv: 'GOOGLE_OAUTH_CLIENT_SECRET',
@@ -157,6 +197,7 @@ export const PROVIDERS: Record<string, ProviderDefinition> = {
       'ads_read',
       'whatsapp_business_messaging',
     ],
+    scopeDelimiter: ' ',
     supportsPkce: false, // Meta does not implement RFC 7636
     clientIdEnv: 'META_APP_ID',
     clientSecretEnv: 'META_APP_SECRET',
@@ -172,19 +213,22 @@ export const PROVIDERS: Record<string, ProviderDefinition> = {
     authMethod: 'oauth',
     authorizeUrl: 'https://www.linkedin.com/oauth/v2/authorization',
     tokenUrl: 'https://www.linkedin.com/oauth/v2/accessToken',
-    // Community Management API scopes. `r_liteprofile` is retired by LinkedIn
-    // (it now requires `openid profile` via Sign In with LinkedIn), and
-    // `w_organization_social` is what actually permits organization posting —
-    // requesting a scope the app is not approved for fails the whole consent
-    // screen, so the publish scope must be present and approved.
+    // Community Management API permissions, per LinkedIn's "Increasing Access"
+    // reference: posting to a Company Page needs `w_organization_social`;
+    // discovering administered organizations needs `rw_organization_admin`
+    // (`organizationalEntityAcls`) — `r_organization_admin` alone does not grant
+    // the ACL read. `w_member_social` is the only publish scope a self-serve app
+    // holds without Community Management API approval.
     scopes: [
       'openid',
       'profile',
       'email',
+      'w_member_social',
       'w_organization_social',
       'r_organization_social',
       'rw_organization_admin',
     ],
+    scopeDelimiter: ' ',
     supportsPkce: true,
     clientIdEnv: 'LINKEDIN_CLIENT_ID',
     clientSecretEnv: 'LINKEDIN_CLIENT_SECRET',
@@ -203,7 +247,10 @@ export const PROVIDERS: Record<string, ProviderDefinition> = {
     // `tweet.write` is required to publish; without it the connection can only
     // read. `offline.access` is what makes a refresh token possible.
     scopes: ['tweet.read', 'tweet.write', 'users.read', 'offline.access'],
+    scopeDelimiter: ' ',
     supportsPkce: true,
+    pkceRequired: true,
+    usesBasicAuthForToken: true,
     clientIdEnv: 'X_CLIENT_ID',
     clientSecretEnv: 'X_CLIENT_SECRET',
     discoverer: 'x_account',
@@ -219,6 +266,8 @@ export const PROVIDERS: Record<string, ProviderDefinition> = {
     authorizeUrl: 'https://www.tiktok.com/v2/auth/authorize/',
     tokenUrl: 'https://open.tiktokapis.com/v2/oauth/token/',
     scopes: ['user.info.basic', 'video.list', 'video.upload', 'video.publish'],
+    // TikTok documents a comma-separated scope list (Login Kit for Web).
+    scopeDelimiter: ',',
     supportsPkce: true,
     clientIdEnv: 'TIKTOK_CLIENT_KEY',
     clientSecretEnv: 'TIKTOK_CLIENT_SECRET',
@@ -234,12 +283,83 @@ export const PROVIDERS: Record<string, ProviderDefinition> = {
     authMethod: 'oauth',
     authorizeUrl: 'https://www.pinterest.com/oauth/',
     tokenUrl: 'https://api.pinterest.com/v5/oauth/token',
-    scopes: ['boards:read', 'pins:read', 'pins:write'],
+    // Create Pin requires boards:read (to resolve board_id), pins:read and
+    // pins:write; user_accounts:read identifies the account. Requesting only
+    // pins:write authenticates fine and then fails every publish with 403.
+    scopes: ['user_accounts:read', 'boards:read', 'pins:read', 'pins:write'],
+    // Pinterest documents spaces OR commas; commas are the documented first form.
+    scopeDelimiter: ',',
     supportsPkce: true,
+    usesBasicAuthForToken: true,
     clientIdEnv: 'PINTEREST_APP_ID',
     clientSecretEnv: 'PINTEREST_APP_SECRET',
     discoverer: 'pinterest_boards',
     docsUrl: 'https://developers.pinterest.com/docs/getting-started/introduction/',
+  },
+
+  // ─── THREADS (Meta) ────────────────────────────────────────────────────────
+  // Threads is its own OAuth surface: authorize at threads.net, exchange at
+  // graph.threads.net, and NOT under the Facebook `meta` provider. It issues a
+  // 1-hour token that must be exchanged for a 60-day long-lived token, and it
+  // refreshes with a dedicated GET endpoint instead of grant_type=refresh_token.
+  // The Threads app has its own App ID/Secret — reusing the Facebook pair fails.
+  threads: {
+    slug: 'threads',
+    label: 'Threads (Meta)',
+    category: 'social',
+    authMethod: 'oauth',
+    authorizeUrl: 'https://threads.net/oauth/authorize',
+    tokenUrl: 'https://graph.threads.net/oauth/access_token',
+    scopes: ['threads_basic', 'threads_content_publish', 'threads_manage_insights'],
+    // Meta documents a comma-separated permission list for the Threads window.
+    scopeDelimiter: ',',
+    supportsPkce: false,
+    clientIdEnv: 'THREADS_APP_ID',
+    clientSecretEnv: 'THREADS_APP_SECRET',
+    discoverer: 'threads_account',
+    docsUrl: 'https://developers.facebook.com/docs/threads/get-started',
+    longLivedToken: {
+      url: 'https://graph.threads.net/access_token',
+      grantType: 'th_exchange_token',
+      requiresClientSecret: true,
+    },
+    refreshKind: 'threads_long_lived',
+  },
+
+  // ─── TELEGRAM (manual bot token — Telegram has no OAuth) ───────────────────
+  // Telegram publishes through the Bot API, which authenticates with a bot
+  // token issued by @BotFather. There is no OAuth consent screen, so this is a
+  // manual provider and the UI must not offer a Connect/OAuth button for it.
+  telegram: {
+    slug: 'telegram',
+    label: 'Telegram Bot & Channels',
+    category: 'social',
+    authMethod: 'manual',
+    scopes: [],
+    scopeDelimiter: ' ',
+    supportsPkce: false,
+    discoverer: 'telegram_bot',
+    docsUrl: 'https://core.telegram.org/bots/api',
+    manualFields: [
+      {
+        name: 'bot_token',
+        label: 'Bot Token',
+        secret: true,
+        required: true,
+        helpText:
+          'Create a bot with @BotFather (/newbot) and paste the HTTP API token it returns. Add the bot as an administrator of the channel or group it must publish to.',
+        placeholder: '123456789:AAHxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx',
+      },
+      {
+        name: 'chat_id',
+        label: 'Channel or Group Chat ID',
+        secret: false,
+        required: true,
+        helpText:
+          'The numeric id or @channelusername of the target chat. Use a PUBLIC channel username or a -100… id for a private channel the bot administers.',
+        placeholder: '-1001234567890',
+      },
+    ],
   },
 
   // ─── WORDPRESS (application password — manual) ──────────────────────────────
@@ -249,6 +369,7 @@ export const PROVIDERS: Record<string, ProviderDefinition> = {
     category: 'other',
     authMethod: 'manual',
     scopes: [],
+    scopeDelimiter: ' ',
     supportsPkce: false,
     discoverer: 'wordpress_site',
     docsUrl: 'https://developer.wordpress.org/rest-api/using-the-rest-api/application-passwords/',
@@ -290,6 +411,7 @@ export const PROVIDERS: Record<string, ProviderDefinition> = {
     authorizeUrl: 'https://{shop}.myshopify.com/admin/oauth/authorize',
     tokenUrl: 'https://{shop}.myshopify.com/admin/oauth/access_token',
     scopes: ['read_products', 'read_orders', 'read_customers', 'read_analytics'],
+    scopeDelimiter: ' ',
     supportsPkce: false,
     clientIdEnv: 'SHOPIFY_CLIENT_ID',
     clientSecretEnv: 'SHOPIFY_CLIENT_SECRET',
@@ -306,6 +428,7 @@ export const PROVIDERS: Record<string, ProviderDefinition> = {
     authorizeUrl: 'https://connect.stripe.com/oauth/authorize',
     tokenUrl: 'https://connect.stripe.com/oauth/token',
     scopes: ['read_only'],
+    scopeDelimiter: ' ',
     supportsPkce: false,
     clientIdEnv: 'STRIPE_CLIENT_ID',
     clientSecretEnv: 'STRIPE_SECRET_KEY',
@@ -322,6 +445,7 @@ export const PROVIDERS: Record<string, ProviderDefinition> = {
     authorizeUrl: 'https://app.hubspot.com/oauth/authorize',
     tokenUrl: 'https://api.hubapi.com/oauth/v1/token',
     scopes: ['contacts', 'companies', 'deals', 'tickets', 'content'],
+    scopeDelimiter: ' ',
     supportsPkce: true,
     clientIdEnv: 'HUBSPOT_CLIENT_ID',
     clientSecretEnv: 'HUBSPOT_CLIENT_SECRET',
@@ -336,6 +460,7 @@ export const PROVIDERS: Record<string, ProviderDefinition> = {
     category: 'email',
     authMethod: 'manual',
     scopes: [],
+    scopeDelimiter: ' ',
     supportsPkce: false,
     discoverer: 'mailchimp_audiences',
     docsUrl: 'https://mailchimp.com/developer/marketing/api/',
@@ -366,6 +491,7 @@ export const PROVIDERS: Record<string, ProviderDefinition> = {
     category: 'email',
     authMethod: 'manual',
     scopes: [],
+    scopeDelimiter: ' ',
     supportsPkce: false,
     discoverer: 'sendgrid_sender_identities',
     docsUrl: 'https://docs.sendgrid.com/api-reference',
@@ -392,6 +518,7 @@ export const PROVIDERS: Record<string, ProviderDefinition> = {
     category: 'marketplace',
     authMethod: 'manual',
     scopes: [],
+    scopeDelimiter: ' ',
     supportsPkce: false,
     discoverer: 'apilayer_account',
     docsUrl: 'https://app.abstractapi.com/api/',
@@ -419,6 +546,7 @@ export const PROVIDERS: Record<string, ProviderDefinition> = {
     category: 'email',
     authMethod: 'manual',
     scopes: [],
+    scopeDelimiter: ' ',
     supportsPkce: false,
     discoverer: 'infobip_senders',
     docsUrl: 'https://www.infobip.com/docs/api',
@@ -456,6 +584,7 @@ export const PROVIDERS: Record<string, ProviderDefinition> = {
     category: 'other',
     authMethod: 'manual',
     scopes: [],
+    scopeDelimiter: ' ',
     supportsPkce: false,
     discoverer: 'livekit_rooms',
     docsUrl: 'https://docs.livekit.io/home/get-started/authentication/',

@@ -55,8 +55,9 @@ export async function refreshOAuthConnectionToken(params: {
     return { refreshed: false, status: "error", tokenExpiresAt: null, detail: "Could not decrypt stored refresh token." };
   }
 
-  // Provider-specific client authentication, matching the callback exchange:
-  // TikTok names the client_key pair, Pinterest and X require HTTP Basic.
+  // Provider-specific client authentication, matching the callback exchange.
+  // The registry is authoritative: Pinterest/X require HTTP Basic and reject a
+  // body client_secret; TikTok names the pair client_key.
   const refreshBody = new URLSearchParams({
     grant_type: "refresh_token",
     refresh_token: refreshToken,
@@ -65,25 +66,41 @@ export async function refreshOAuthConnectionToken(params: {
     "Content-Type": "application/x-www-form-urlencoded",
     Accept: "application/json",
   };
-  if (provider.slug === "tiktok") {
-    refreshBody.set("client_key", clientId);
-    refreshBody.set("client_secret", clientSecret);
-  } else if (provider.slug === "pinterest" || provider.slug === "x") {
-    refreshHeaders.Authorization = `Basic ${Buffer.from(`${clientId}:${clientSecret}`).toString("base64")}`;
-  } else {
-    refreshBody.set("client_id", clientId);
-    refreshBody.set("client_secret", clientSecret);
-  }
 
+  // Threads does not implement grant_type=refresh_token. It rotates a long-lived
+  // token with a GET to /refresh_access_token, and the token must be at least
+  // 24 hours old. Sending the standard body would fail every time and leave the
+  // stored token to expire permanently after 60 days.
   let res: Response;
   try {
-    res = await fetch(provider.tokenUrl, {
-      method: "POST",
-      signal: AbortSignal.timeout(15_000),
-      redirect: "error",
-      headers: refreshHeaders,
-      body: refreshBody,
-    });
+    if (provider.refreshKind === "threads_long_lived") {
+      const rotateUrl = new URL("https://graph.threads.net/refresh_access_token");
+      rotateUrl.searchParams.set("grant_type", "th_refresh_token");
+      rotateUrl.searchParams.set("access_token", refreshToken);
+      res = await fetch(rotateUrl, {
+        method: "GET",
+        signal: AbortSignal.timeout(15_000),
+        redirect: "error",
+        headers: { Accept: "application/json" },
+      });
+    } else {
+      if (provider.usesBasicAuthForToken) {
+        refreshHeaders.Authorization = `Basic ${Buffer.from(`${clientId}:${clientSecret}`).toString("base64")}`;
+      } else if (provider.slug === "tiktok") {
+        refreshBody.set("client_key", clientId);
+        refreshBody.set("client_secret", clientSecret);
+      } else {
+        refreshBody.set("client_id", clientId);
+        refreshBody.set("client_secret", clientSecret);
+      }
+      res = await fetch(provider.tokenUrl, {
+        method: "POST",
+        signal: AbortSignal.timeout(15_000),
+        redirect: "error",
+        headers: refreshHeaders,
+        body: refreshBody,
+      });
+    }
   } catch (err) {
     return {
       refreshed: false,

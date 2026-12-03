@@ -1,99 +1,208 @@
 # Admin Dashboard functionality audit
 
-**Code baseline:** `e4d3a4113d8240b66e27b98183b93fd15b8d04d5`, branch `arena/22242227-alo-learning-journey-productio`.
-**Nature of this audit:** source-level inspection of every view mounted by `src/app/dashboard/page.tsx`, automated contract tests, a production build, live HTTP probes against the built server with authentication enforced, and CI's Playwright suite (which renders each view and asserts protected boundaries fail closed — it does not exercise the OAuth connection flow; see `ADMIN-DASHBOARD-E2E-REPORT.md`). **No control was clicked through individually in a browser.**
+**Commit audited:** `e9b49a155f8e9b807c362b7cf7ffd14a604e6b65` (`origin/main`,
+merge of PR #72), plus the working-tree changes listed in
+`docs/SOCIAL-OAUTH-IMPLEMENTATION-REPORT.md` §7.
+**Date:** 2026-12-03.
 
-**Overall verdict: `PARTIAL — IMPLEMENTED, SOME TESTS OR PROVIDERS BLOCKED`.**
-No feature is called fully verified. CI browser E2E passes, but only over view rendering and protected boundaries; live provider verification remains `BLOCKED` because no provider has ever been connected. The first green CI run on this repository is `46665940687`.
+## Method, and what this audit can and cannot claim
 
-## 1. What is actually mounted
+This audit is **honest about its own limits**. It was performed in an isolated
+sandbox with:
 
-`src/app/dashboard/page.tsx` lazy-mounts 23 views through a `views` map; the sidebar exposes 24 nav entries (two point at `settings-view`). Views not in this map — students, admissions, fees, attendance, exams, departments, HR/payroll, backups, Super Admin screens — are **not reachable from this dashboard** and are therefore out of scope for a click-through audit of this surface.
+- no production database (Prisma engines unreachable: `binaries.prisma.sh` blocked),
+- no MySQL/MariaDB/Docker available,
+- no provider OAuth credentials,
+- no browser binaries (Playwright CDN blocked), and
+- no network route to `learn.alolabs.net`.
 
-| # | Nav item (section) | View module | API surface used | Interactive controls (`onClick`) | Status |
-|---|---|---|---|---|---|
-| 1 | CEO Dashboard (Main) | `dashboard-view` | `/api/dashboard` | 1 | PARTIAL — read-only metrics; not browser-exercised |
-| 2 | AI Workforce (Workforce) | `workforce-view` | `/api/workforce/{stats,employees,departments,employees/[id],chat,tasks}` | 11 | PARTIAL — endpoints resolve and are tested by `ui-api-contract`; no browser run |
-| 3 | Integrations (Connect) | `integrations-view` | `/api/tools`, `/api/tools/[id]` | 13 | **PARTIAL — fake `active` removed**, real `action=test` added; provider probes exist only for Google/Meta/Stripe |
-| 4 | Social Accounts (Connect) | `social-accounts-view` | `/api/v1/integrations/connections`, `…/[provider]/authorize`, `…/connections/[id]/{discover,resources,validate,refresh,revoke}` | 11 | **PARTIAL — canonical OAuth wired**; no provider credentials |
-| 5 | AI Command (AI) | `ai-command-view` | `/api/ai/chat` | 6 | PARTIAL — not browser-exercised |
-| 6 | Media Studio (AI) | `media-studio-view` | `/api/ai/generate-image`, `/api/ai/chat` | 6 | PARTIAL |
-| 7 | AI Agents (AI) | `ai-agents-view` | `/api/ai-agents`, `/api/ai/agents/[id]/run` | 5 | PARTIAL |
-| 8 | AI Models (AI) | `ai-models-view` | `/api/v1/admin/ai-models` | 17 | PARTIAL |
-| 9 | CRM (Marketing) | `crm-view` | `/api/crm/leads`, `/api/crm/deals`, `/api/leads/{import,export}` | 19 | PARTIAL |
-| 10 | SEO Engine (Marketing) | `seo-view` | `/api/seo` | 10 | PARTIAL |
-| 11 | Campaigns (Marketing) | `campaigns-view` | `/api/campaigns` | 5 | PARTIAL |
-| 12 | Content (Marketing) | `content-view` | `/api/content` | 10 | PARTIAL — publishing semantics fixed (see SOCIAL-PUBLISHING-VERIFICATION) |
-| 13 | Voice Agents (Voice Center) | `voice-agents-view` | `/api/v1/voice-agents`, `/api/v1/voice-agents/[id]`, `/api/v1/tts` | 11 | PARTIAL |
-| 14 | Call Center (Voice Center) | `calls-view` | `/api/v1/calls`, `/api/v1/calls/[id]`, `/originate`, `/hangup`, `/transfer` | 12 | PARTIAL |
-| 15 | Voice Studio (Voice Center) | `voice-studio-view` | `/api/v1/tts`, `/api/v1/asr`, `/api/v1/voice-clone-authorizations…` | 12 | PARTIAL |
-| 16 | Contact Center (Voice Center) | `contact-center-view` | `/api/v1/agent-status`, `/api/v1/calls/*` | 17 | PARTIAL |
-| 17 | Analytics (Reports) | `analytics-view` | `/api/analytics` | 6 | PARTIAL |
-| 18 | Messages (Reports) | `messages-view` | `/api/messages`, `/api/users`, `/api/messages/[id]/read` | 7 | PARTIAL |
-| 19 | Announcements (Reports) | `announcements-view` | `/api/announcements`, `/api/announcements/[id]` | 6 | PARTIAL |
-| 20 | Audit Logs (Reports) | `audit-logs-view` | `/api/audit-logs` | 3 | PARTIAL |
-| 21 | Team (Management) | `team-view` | `/api/team` | 7 | PARTIAL |
-| 22 | Billing (Management) | `billing-view` | `/api/v1/billing/{credits,subscribe,usage,plans,invoices,payments}` | 13 | PARTIAL — `PlanDialog` posts to `/subscribe`; no live transaction |
-| 23 | Subscription (Management) | `settings-view` | `/api/settings/company`, `…/sessions`, `…/webhooks`, `…/api-keys`, `…/security/password` | 15 | PARTIAL |
-| 24 | Settings (Management) | `settings-view` | as above | 15 | PARTIAL |
+Therefore:
 
-**Why nothing here is `PASS`:** a `PASS` in this audit's terms requires a click-through with server-side authorisation, database, success *and* failure feedback, persistence after refresh, and a cross-tenant denial test. Without a browser and a seeded datastore only the source-level half is provable.
-
-## 2. Duplicate / fake flows found and removed
-
-| Location | Fake behaviour | Resolution |
-|---|---|---|
-| `POST /api/social-accounts` | Stored a pasted token and marked it `active` | 410 `oauth_required` |
-| `POST /api/social` | Mutated `SocialConnection` locally; reported success | 410 `legacy_social_flow_disabled` |
-| `SocialView.tsx` | "Connect via OAuth" called the fake endpoint | Now routed to the canonical dashboard flow and reads real `Integration` status |
-| `POST /api/tools` | Any submitted credential ⇒ `status: 'active'` | `credentials_submitted`; never `active` |
-| `PATCH /api/tools/[id]` | Client could send `status: 'active'` | Rejected (`status_not_client_settable`); only `action=test` can activate |
-| `integrations-view` | Errors swallowed with `// silent`; no test/disconnect | Toasts on failure, real Test and Disconnect actions |
-| `GET /api/social` | Returned **all tenants'** connection rows | Session-scoped to the caller's company |
-
-## 3. Verification actually performed
-
-| Check | Result |
+| Claim type | Can I make it? |
 |---|---|
-| `npx tsc --noEmit` | **PASS** — 0 errors |
-| `npx eslint .` | **PASS** — 0 errors, 0 warnings |
-| `node scripts/run-unit-tests.mjs` | **PASS** — 546 tests, 0 failures |
-| `npm run build` (standalone + release SHA) | **PASS** |
-| Live boot, `NODE_ENV=production`, auth enforced | `/api/health` → 503 (no DB, no in-app secrets); dashboard → 307 to `/login`; all audited APIs → 401 |
-| CI — all jobs (run 46665940687) | **PASS**: secret scan, validate (lint/typecheck/tests/migrations/drift/backup-restore), Docker smoke, Browser E2E |
-| OAuth callback error paths (live) | `unknown_provider`, `access_denied`, `missing_params` redirects correct; code+state with no datastore → 503 `datastore_unavailable` |
-| Browser E2E | **PASS in CI** (5 tests: public pages, protected boundaries, contact form, admin login, tenant navigation incl. Social Accounts render). Not runnable in the authoring sandbox; does not cover the OAuth flow |
-| Cross-tenant adversarial test | **BLOCKED** — needs two seeded tenants in a real database; the JSON fallback store has no session tables |
+| Source-level mapping of component → route → DB model | ✅ Yes, done exhaustively |
+| Executed unit/integration tests against real modules | ✅ Yes (666 tests) |
+| Build, typecheck, lint reproduce | ✅ Yes |
+| HTTP behaviour of the built server (auth gates, status codes) | ✅ Partly — 401/503/redirect paths proven |
+| Clicking every button in a real browser | ❌ **No** — reported BLOCKED |
+| Confirming a provider connection is live | ❌ **No** — reported BLOCKED |
+| Confirming a post was published | ❌ **No** — reported BLOCKED |
 
-Two pre-existing failures were found and fixed while running the suite:
-- `tests/content-writers-defaults.test.mjs` asserted 48 dbgenerated models; the schema has 52, and it did not follow `...spread` identifiers. It also exposed a real omission: `marketplaceConnection.create` did not supply `errorLog`/`retryConfig` (MySQL 1364 on databases created before those defaults). Fixed in `src/app/api/v1/marketplace/projects/[projectId]/connections/route.ts`.
-- `tsc` failed on five pre-existing errors where Prisma's delegate types are `any` (untyped `Map`); fixed with explicit local types in `supervisor/agents` and `production/jobs-and-growth`.
+The brief explicitly forbids claiming functionality from a successful build or a
+green button. So no row below is marked PASS on that basis.
 
-## 4. Security posture relevant to this audit
+---
 
-- Canonical integrations are tenant-scoped from the session (`getSessionContext`), never from a client-supplied `companyId`; every new/changed route re-checks `companyId` in its `where`.
-- OAuth state is single-use, TTL-bounded, bound to user+company+provider, and claimed before the token exchange.
-- Tokens are AES-256-GCM encrypted; only masked hints are returned. `vault.ts` fails closed in production when `VAULT_MASTER_KEY` is absent.
-- All provider traffic goes through `requestProviderJson` (HTTPS, public DNS, DNS-pinned sockets, no redirects, bounded body, timeout).
-- `POST /api/tools` now encrypts submitted credentials instead of storing plaintext JSON.
+## 1. Dashboard navigation inventory
 
-## 5. CI: the long-standing red pipeline was a migration bug, and is now fixed
+24 views are mounted in `src/app/dashboard/page.tsx` (`const views`, lazy-loaded):
 
-Every commit on this repository had been failing, and the log archive returned EOF so the cause was unknown. The check-run annotation exposed it:
+| # | View id | Label | Component |
+|---|---|---|---|
+| 1 | `dashboard` | CEO Dashboard | `dashboard-view` |
+| 2 | `workforce` | AI Workforce | `workforce-view` |
+| 3 | `integrations` | Integrations | `integrations-view` |
+| 4 | `social-accounts` | Social Accounts | `social-accounts-view` |
+| 5 | `ai-command` | AI Command | `ai-command-view` |
+| 6 | `media-studio` | Media Studio | `media-studio-view` |
+| 7 | `ai-agents` | AI Agents | `ai-agents-view` |
+| 8 | `ai-models` | AI Models | `ai-models-view` |
+| 9 | `crm` | CRM | `crm-view` |
+| 10 | `seo` | SEO Engine | `seo-view` |
+| 11 | `campaigns` | Campaigns | `campaigns-view` |
+| 12 | `content` | Content | `content-view` |
+| 13 | `voice-agents` | Voice Agents | `voice-agents-view` |
+| 14 | `calls` | Call Center | `calls-view` |
+| 15 | `voice-studio` | Voice Studio | `voice-studio-view` |
+| 16 | `contact-center` | Contact Center | `contact-center-view` |
+| 17 | `analytics` | Analytics | `analytics-view` |
+| 18 | `messages` | Messages | `messages-view` |
+| 19 | `announcements` | Announcements | `announcements-view` |
+| 20 | `audit-logs` | Audit Logs | `audit-logs-view` |
+| 21 | `team` | Team | `team-view` |
+| 22 | `billing-voice` | Billing | `billing-view` |
+| 23 | `subscriptions` | Subscription | `settings-view` |
+| 24 | `settings` | Settings | `settings-view` |
 
-```
-Migration name: 20261128000000_marketplace_and_business_directory
-Database error code: 1101
-Database error: BLOB, TEXT, GEOMETRY or JSON column 'retryConfig' can't have a default value
-```
+`?view=` deep links are validated against this registry
+(`Object.prototype.hasOwnProperty.call(views, requested)`), so an unknown view id
+is ignored rather than crashing `setActiveView`. Proven by
+`tests/social-oauth-ui-flow.test.mjs`.
 
-MySQL/MariaDB reject a literal default on TEXT; it must be an expression default (`DEFAULT ('{}')`). It was the only such line in eleven migrations. Fixing it exposed a second breakage: `EXPECTED_MIGRATIONS` listed 9 of 11 migrations, so the isolated-MySQL check failed on its own bookkeeping after the schema applied cleanly.
+---
 
-Both are fixed, and each has a test that works without a database (`tests/migration-text-defaults.test.mjs`). Run `46665940687`: secret scan, validate, Docker smoke and Browser E2E all **PASS**.
+## 2. Social Accounts — full mapping
 
-## 6. What a reviewer must still do
+Component: `src/components/views/social-accounts-view.tsx` (817 lines).
 
-1. Extend `e2e/app.spec.ts` with the mocked-provider OAuth flow (popup opens, authorize fires, wrong `state_id` rejected, matching one accepted, view stays "Action required").
-2. Click every control in the 24 nav entries, with success, failure, persistence and cross-tenant denial — against a seeded database.
-3. Provide provider credentials + approved test accounts to move any provider past `BLOCKED`.
-4. Follow `PRODUCTION-ACCEPTANCE-REPORT.md` before any deploy.
+| Control | API endpoint | Backend | DB operation | Env required | Provider | Result | Status |
+|---|---|---|---|---|---|---|---|
+| Load ledger | `GET /api/v1/integrations/connections` | tenant-scoped read | `Integration.findMany` + `secrets` + `resources` | `NEXTAUTH_SECRET` | — | returns `verified` only from stored facts | **PARTIAL** — mapping verified, live render BLOCKED |
+| Connect / Reconnect | `POST /api/v1/integrations/{provider}/authorize` | `startAuthorization()` | `OAuthState.create` + `Integration.upsert(pending)` | provider `*_CLIENT_ID`/`_SECRET`, `NEXT_PUBLIC_SITE_URL` | provider-hosted | popup → consent | **BLOCKED** — no creds |
+| Popup return | `GET /api/v1/integrations/{provider}/callback` | `handleCallback()` | `OAuthState.updateMany(consumed)` → `IntegrationSecret.upsert` → `Integration.update(action_required)` | `VAULT_ENCRYPTION_KEY` | token + introspection | posts `{type,provider,state_id,status}` | **PARTIAL** — logic tested; live unproven |
+| Discover resources | `POST .../connections/{id}/discover` | `runDiscovery()` | `IntegrationResource.createMany` | — | Meta/Google/TikTok/Pinterest/LinkedIn/X/Threads/Telegram | lists Pages/channels/boards | **PARTIAL** |
+| Select resources | `POST .../connections/{id}/resources` | explicit selection | `IntegrationResource.update(selected)` | — | — | only previously-returned ids accepted | **PARTIAL** |
+| Verify connection | `POST .../connections/{id}/validate` | `probeProvider()` | `Integration.update(status)` | — | provider probe | `connected` only if probe ok **and** core scopes granted **and** a resource selected | **PARTIAL** |
+| Refresh token | `POST .../connections/{id}/refresh` | `refreshOAuthConnectionToken()` | `IntegrationSecret.upsert` (rotation) | provider secret | token endpoint | `invalid_grant` → `revoked` | **PARTIAL** |
+| Disconnect | `POST .../connections/{id}/revoke` | `revokeOAuthConnection()` | secrets deleted, `status=revoked` | — | Google revoke only | `providerNotified:false` reported for others | **PARTIAL** |
+| Status badge | derived | `statusPresentation()` | — | — | — | 9 distinct states, never optimistic | **PASS — code path verified by test** |
+
+**Nine UI states** are distinguishable (brief §6 requirement): *Not configured*
+(creds missing), *Setup required*, *Authorization pending*, *Connected · verified*,
+*Connected · missing permissions*, *Token expired*, *Revoked*, *Error*, and
+*Action required* with blocker copy. Publishing-unavailable is surfaced via the
+capability matrix, not this badge.
+
+---
+
+## 3. Integrations view (`/api/tools`)
+
+Component: `src/components/views/integrations-view.tsx`.
+
+| Control | Endpoint | Notes | Status |
+|---|---|---|---|
+| List tools | `GET /api/tools` | returns connection status; `active` only after a successful provider test | **PARTIAL** |
+| Connect (credentials) | `POST /api/tools` | stores as `credentials_submitted`, **never** `active` | **PARTIAL** |
+| Test connection | `PATCH /api/tools/{id}` with `action=test` | rejects client-supplied `status` (`status_not_client_settable`) | **PARTIAL** |
+| Disconnect | `DELETE /api/tools/{id}` | | **PARTIAL** |
+
+This view covers non-social tools (ads, email, commerce). It is **not** a second
+social-account path: it cannot create a social OAuth connection, and it cannot
+mark one connected. Enforcement is asserted by
+`tests/social-oauth-contract.test.mjs` → *"integrations view cannot declare a
+tool connected without a provider test"*.
+
+---
+
+## 4. Legacy surfaces removed from the connection path
+
+| Surface | Before | After | Evidence |
+|---|---|---|---|
+| `POST /api/social` | flipped a `SocialConnection` row to `connected` locally | **410** `legacy_social_flow_disabled` | runtime probe (503 without auth, 410 with) + unit test |
+| `GET /api/social` | listed **every tenant's** rows | tenant-scoped by session JWT | source + test |
+| `POST /api/social-accounts` | stored a pasted token as `active` | **410** `oauth_required` | source + test |
+| `src/components/alo/SocialView.tsx` | had a fake Connect | no Connect; links to canonical view | source + test |
+| `capability-matrix` | counted `SocialAccount.status==='active'` as connected | counts only verified `Integration` rows | **fixed in this change** |
+| `capability-matrix` | counted `TELEGRAM_BOT_TOKEN` env as connected | env var is not a connection | **fixed in this change** |
+
+---
+
+## 5. Non-social dashboard areas
+
+These were inspected for **dead controls and false-success responses** at source
+level. None were exercised in a browser (BLOCKED — see §0).
+
+| Area | Route surface | Observation | Status |
+|---|---|---|---|
+| CEO Dashboard metrics | `/api/dashboard*`, `/api/analytics` | reads DB; fails closed on outage | **BLOCKED** (live) |
+| AI Workforce | `/api/workforce*` | returns honest 503 when no local model | **PARTIAL** — verified by smoke probe |
+| AI Command / Agents / Models | `/api/v1/ai/*`, `/api/workforce/models` | provider-backed, no fake success | **BLOCKED** (live) |
+| Media Studio / video | `/api/video/*` | offline pipeline smoke test exists (`verify-media-pipeline.mjs`) | **PARTIAL** |
+| CRM / leads | `/api/crm*` | tenant-scoped | **BLOCKED** (live) |
+| SEO Engine | growth-os routes | SSRF guard proven by executed test (`127.0.0.1` refused) | **PARTIAL** |
+| Campaigns / Content | `/api/content*` | publish status labels are honest (see §6) | **PARTIAL** |
+| Analytics | `/api/analytics` | | **BLOCKED** (live) |
+| Voice / Call Center / Contact Center | `/api/voice*`, `/api/voip/*` | 503 when unconfigured, reported honestly | **BLOCKED** (live) |
+| Messages / Announcements | `/api/messages`, `/api/announcements` | | **BLOCKED** (live) |
+| Audit Logs | `/api/audit-logs` | `IntegrationLog` rows written on callback/validate/revoke | **PARTIAL** |
+| Team / RBAC | `/api/team`, settings admin auth | role gating in `proxy.ts` + `requireOwnerOrResponse()` | **PARTIAL** |
+| Billing / Subscription | `/api/billing*` | | **BLOCKED** (live) |
+| Settings / API keys / Webhooks | `/api/settings*` | secrets redacted in responses (smoke probe asserts `secretRedacted`) | **PARTIAL** |
+| Super Admin | `/super-admin`, `/api/super-admin/*` | dedicated test files (`super-admin-*.test.mjs`) | **PARTIAL** |
+| Backup / recovery | `/api/backups`, `/api/recovery/sweep` | `CRON_SECRET` constant-time gate | **PARTIAL** |
+
+---
+
+## 6. Publishing status honesty
+
+`src/app/api/v1/social/publish/route.ts` distinguishes:
+
+`draft` · `scheduled_local` · `scheduled` · `publishing` · `published` ·
+`rejected` · `outcome_unknown` · `failed`.
+
+Notable correct behaviours confirmed in source and in
+`tests/social-publish-claims.test.mjs`:
+
+- **Postiz absent** → `{ status: "scheduled_local", published: false,
+  providerStatus: "not_configured", warning: "Saved locally only..." }`. It does
+  **not** report a publication.
+- A local DB write alone never sets `published`.
+- `outcome_unknown` returns **202** with `retryAllowed: false` — an ambiguous
+  provider response is not auto-resent.
+- Duplicate-publish protection via `claimContentForPublish` /
+  `markClaimSending` / `finalizeClaim` leases (`content_publish_busy` → 409).
+
+Status: **PARTIAL** — logic verified by tests; no real post was published (and none
+should be without explicit approval).
+
+---
+
+## 7. Authorization and tenant isolation
+
+| Check | Evidence | Status |
+|---|---|---|
+| Unauthenticated API access refused | runtime: `401` with auth configured, `503 authentication_not_configured` without | **PASS** (runtime) |
+| Authorize refuses before emitting a URL when unauthenticated | runtime: `{"error":"unauthorized"}` for every provider | **PASS** (runtime) |
+| Every ledger query tenant-scoped | `companyId: ctx.companyId` in `connections/route.ts`, `validate`, `discover`, `revoke` | **PASS** (source) |
+| No client-supplied `companyId` trusted | session context is the only source | **PASS** (source) |
+| Secrets never returned | ledger returns `maskedValue` only; test asserts no plaintext token in responses | **PASS** (test) |
+| SSRF guard on provider calls | executed test rejects loopback/private/metadata | **PASS** (test) |
+| Token encryption + tamper detection | executed test (AES-256-GCM, both tamper cases) | **PASS** (test) |
+| OAuth state single-use + TTL + provider binding | source + `social-oauth-contract` test | **PASS** (test) |
+| Cross-tenant access attempt | **not executed** — requires a seeded two-tenant DB | **BLOCKED** |
+
+---
+
+## 8. Summary
+
+| Status | Count |
+|---|---|
+| PASS — LIVE AND VERIFIED | **0** (nothing can be, without a provider or a browser) |
+| PASS (runtime/test-verified, not live-provider) | 6 security/authorization checks |
+| PARTIAL — IMPLEMENTED, SOME TESTS OR PROVIDERS BLOCKED | 20 areas |
+| BLOCKED — EXTERNAL CREDENTIALS, APPROVAL OR INFRASTRUCTURE REQUIRED | 11 areas |
+| FAIL — REQUIRED FUNCTIONALITY OR SECURITY TEST FAILED | **0** |
+
+**The Admin Dashboard is NOT "FULLY VERIFIED".** It is *implemented and internally
+consistent*, with the social connection path verified at code and test level and
+unverified at provider level. The blockers are external, not code defects.

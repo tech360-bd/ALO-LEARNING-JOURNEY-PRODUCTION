@@ -1,39 +1,61 @@
 # Social provider capability matrix
 
-Reflects the code at `e4d3a4113d8240b66e27b98183b93fd15b8d04d5` + this branch. **No provider is `CONNECTED AND VERIFIED`.** `BLOCKED` means credentials, app review, an approved test account, or an unfinished adapter stands in the way — never a pass.
+Code baseline: `e9b49a155f8e9b807c362b7cf7ffd14a604e6b65` + this change.
+This matrix describes **what the code can do**, not what a deployment has proven.
+No row here is a live verification — see `SOCIAL-OAUTH-IMPLEMENTATION-REPORT.md` §6.
 
-Vocabulary:
+## Legend
 
-- **authorized** — an authorization code was exchanged and tokens are encrypted. *Not* a connection.
-- **action_required** — the only status the callback can produce; provider identity/scopes are recorded, but no resource is selected.
-- **connected** — set only by `POST …/validate` after the provider answers, all core scopes are granted, and a resource is selected.
-- **CONNECTED AND VERIFIED** — additionally survives refresh, passes a test API call, refresh/revocation are proven, and tenant isolation is demonstrated. **None reach this.**
+- **OAuth** — the Connect button can start a real provider consent flow.
+- **Discovery** — the backend calls the provider and lists selectable resources.
+- **Publish adapter** — a code path exists that sends content to the provider.
+- **Status** — `PASS` only where a provider confirmed it live (never in this
+  environment); otherwise `PARTIAL` or `BLOCKED`.
 
-| Provider (slug) | Authorize | Token exchange | Granted-scope check | Identity | Resource discovery | Core scopes enforced | Publishing | Status |
+## Matrix
+
+| Provider | Slug | OAuth | PKCE | Client auth | Scope separator | Discovery | Publish adapter | Status |
 |---|---|---|---|---|---|---|---|---|
-| Facebook (Meta `meta`) | `facebook.com/v19.0/dialog/oauth` | form `client_id`/`client_secret` | **`/me/permissions`** (granted rows only) | `/me?fields=id,name` | `/me/accounts` + connected IG + ad accounts + pixels | `pages_show_list`, `pages_read_engagement`, `pages_manage_posts` | No Page-token publish adapter wired | **BLOCKED** — App Review + Page tasks + live token |
-| Instagram (`meta`) | shared Meta consent | as above | as above | as above | linked Professional accounts via `connected_instagram_account` | inherits Meta set; `instagram_content_publish` requested, not enforced separately | none | **BLOCKED** — a Facebook token is not evidence of an Instagram connection; link validation missing |
-| YouTube (`youtube`) | `accounts.google.com/o/oauth2/v2/auth` | form, `access_type=offline` | **`tokeninfo`** + audience check | `sub`/`email` | `youtube/v3/channels?mine=true` | `youtube.readonly`, `youtube.upload` | no upload/resumable/thumbnail path wired here | **BLOCKED** — Google verification, quota, test channel |
-| Google multi-service (`google`) | same | same | `tokeninfo` | yes | Search Console / GA4 / GTM / Ads / Business | `webmasters.readonly` | n/a | **BLOCKED** — per-API enablement and review |
-| TikTok (`tiktok`) | `tiktok.com/v2/auth/authorize/` with `client_key` | **`client_key` + `client_secret`** | token-response `scope` only | `/v2/user/info/` | `/v2/user/info/` | `user.info.basic`, `video.publish` | no privacy-level gate, no status polling | **BLOCKED** — app audit; unaudited apps cannot publish publicly |
-| LinkedIn (`linkedin`) | `linkedin.com/oauth/v2/authorization` | form | token-response `scope` (no introspection endpoint) | `/v2/userinfo` | **`organizationalEntityAcls?q=roleAssignee…`** (rewritten; the old query was invalid) | `w_organization_social`, `r_organization_social` | none | **BLOCKED** — Community Management API product approval |
-| X (`x`) | `twitter.com/i/oauth2/authorize` + PKCE | **HTTP Basic** | token-response `scope` | `/2/users/me` | `/2/users/me` | `tweet.read`, `tweet.write`, `users.read` | none | **BLOCKED** — tier/scope access; `tweet.write` now requested |
-| Pinterest (`pinterest`) | `pinterest.com/oauth/` + PKCE | **HTTP Basic** | token-response `scope` | `/v5/user_account` | `/v5/boards` | `boards:read`, `pins:write` | none | **BLOCKED** — API access approval + test board |
-| Threads | — | — | — | — | — | — | — | **BLOCKED** — no provider entry; do not fabricate |
-| Telegram | — | — | — | — | — | — | — | **BLOCKED** — bot token ≠ user OAuth; no reviewed implementation |
-| Google Business Profile (`google`) | shared Google | shared | `tokeninfo` | yes | not implemented (scope requested only) | — | — | **BLOCKED** — eligibility + location discovery missing |
+| Facebook Pages | `meta` | ✅ | n/a (Meta has no PKCE) | form `client_id`/`client_secret` | space | ✅ Pages + Page tokens | ✅ `facebook-adapter.ts` | **BLOCKED** — needs Meta App Review + creds |
+| Instagram | `meta` (IG accounts discovered per Page) | ✅ | n/a | form | space | ✅ `connected_instagram_account` per Page | ✅ Reels/media in `facebook-adapter.ts` | **BLOCKED** — needs App Review |
+| YouTube | `youtube` / `google` | ✅ | S256 | form | space | ✅ channel list | ✅ `youtube-adapter.ts` (resumable) | **BLOCKED** — needs Google OAuth client |
+| Google Business | `google` | ✅ | S256 | form | space | ✅ `business.manage` | ❌ | **PARTIAL** |
+| TikTok | `tiktok` | ✅ | S256 | form `client_key` | **comma** | ✅ creator info | ✅ `tiktok-adapter.ts`, privacy gated by `TIKTOK_CLIENT_AUDITED` | **BLOCKED** — needs audit for public posting |
+| LinkedIn | `linkedin` | ✅ | S256 | form | space | ✅ `organizationalEntityAcls` | ❌ publishing not wired | **BLOCKED** — Community Management API approval required |
+| X | `x` | ✅ | **required** S256 | **HTTP Basic** | space | ✅ `/2/users/me` | ❌ not wired | **PARTIAL** — read/discovery only |
+| Pinterest | `pinterest` | ✅ | S256 | **HTTP Basic** | **comma** | ✅ boards | ❌ not wired | **PARTIAL** |
+| Threads | `threads` | ✅ | n/a (Meta has no PKCE) | form | **comma** | ✅ `graph.threads.net /me` | ❌ not wired | **PARTIAL** — OAuth + identity work; `threads_*` needs App Review |
+| Telegram | `telegram` | ❌ **no OAuth exists** | n/a | Bot token (manual) | n/a | ✅ `getMe` + `getChat` | ❌ not wired | **PARTIAL** — connection provable; no publish adapter |
+| WhatsApp Business | `meta` | ✅ | n/a | form | space | ✅ `meta_whatsapp` discoverer | ❌ | **PARTIAL** |
+| HubSpot | `hubspot` | ✅ | S256 | form | space | ✅ | ❌ | **PARTIAL** |
+| Shopify | `shopify` | ✅ | n/a | form | space | ✅ (shop domain validated) | ❌ | **PARTIAL** |
+| Stripe | `stripe` | ✅ | n/a | form | space | ✅ | ❌ | **PARTIAL** |
+| WordPress / Mailchimp / SendGrid / APILayer / Infobip / LiveKit | various | ❌ manual | n/a | API key (encrypted) | n/a | ✅ | n/a | **PARTIAL** |
 
-## Cross-cutting limitations
+## Truthfulness rules enforced in code
 
-1. **Remote revocation is Google-only.** Other providers delete the local encrypted tokens and report `providerNotified: false`; the operator is told to revoke at the provider.
-2. **Refresh is provider-aware** (`client_key` for TikTok, HTTP Basic for Pinterest/X) and **never promotes** an unverified connection to `connected`.
-3. **Meta Page access tokens** returned by discovery are not persisted as a separate credential, so Page-level posting cannot key off them yet.
-4. **No sandbox/test account** of any kind exists here, and no provider console was inspected.
+1. **A stored `SocialAccount` row is not a connection.** The capability matrix no
+   longer counts `status === 'active'` as connected — that was removed in this
+   change because seeded demo rows made platforms look live.
+2. **An env var is not a connection.** `TELEGRAM_BOT_TOKEN` being set no longer
+   marks Telegram connected; only a verified `Integration` row does.
+3. **Requested scopes are never granted scopes.** `parseGrantedScopes` returns
+   `null` when the provider omits the field, and `hasAllScopes(null, req)` is
+   `false`.
+4. **A Facebook connection does not prove an Instagram connection.** Instagram
+   resources are enumerated individually per Page via `connected_instagram_account`
+   and must be selected and verified separately.
+5. **TikTok public posting is never claimed while unaudited.**
+   `isTikTokClientAudited()` gates any privacy level other than `SELF_ONLY`.
+6. **Threads is not Meta.** Separate provider, separate credentials, separate
+   token lifecycle.
 
-## Verification distinction
+## Deliberately absent functionality
 
-| Claim | Evidence |
+| Capability | Why it is absent rather than faked |
 |---|---|
-| Endpoint/parameter correctness | Source + contract tests (`tests/social-oauth-contract.test.mjs`) |
-| Scope handling cannot invent grants | Unit tests over `verifyProviderGrant` / `missingCoreScopes` |
-| Live account works | **None.** No provider was contacted. |
+| X publishing | The adapter is not written. A read-only connection is reported as such. |
+| LinkedIn page publishing | Requires Community Management API approval; the UI must not imply posting works. |
+| Pinterest pin creation | Same — no adapter, so no publish button claims success. |
+| Threads publishing | Adapter absent; `threads_content_publish` also needs App Review. |
+| Telegram publishing | No adapter. The connection (bot token + chat) is provable; posting is not claimed. |

@@ -8,9 +8,12 @@ const read = (rel) => fs.readFileSync(path.join(ROOT, rel), "utf8");
 
 test("OAuth authorize: provider-specific client param, PKCE, HTTPS callback gate", () => {
   const src = read("src/app/api/v1/integrations/[provider]/authorize/route.ts");
+  const urlSrc = read("src/lib/oauth-authorization-url.ts");
   // TikTok names its client credential client_key; everyone else client_id.
-  assert.ok(src.includes("providerSlug === 'tiktok' ? 'client_key' : 'client_id'"));
-  assert.ok(src.includes("code_challenge_method"));
+  // The rule lives in the pure builder so it can be executed in tests.
+  assert.ok(urlSrc.includes("provider.slug === 'tiktok' ? 'client_key' : 'client_id'"));
+  assert.ok(urlSrc.includes("code_challenge_method"));
+  assert.ok(src.includes("buildAuthorizationUrl"));
   assert.ok(src.includes("protocol !== 'https:'"));
   // A new authorization must not inherit scopes/resources from a previous one.
   assert.ok(src.includes("grantedScopes: '[]', selectedResources: '[]'"));
@@ -40,8 +43,18 @@ test("OAuth callback: state is claimed before the provider call and scoped to it
 
 test("refresh rotates tokens with provider-specific client auth and never promotes an unverified connection", () => {
   const src = read("src/lib/oauth-lifecycle.ts");
-  assert.ok(src.includes('provider.slug === "tiktok"'));
-  assert.ok(src.includes('provider.slug === "pinterest" || provider.slug === "x"'));
+  const providersSrc = read("src/lib/providers.ts");
+  // Client authentication is driven by the registry, not a hard-coded slug list:
+  // Pinterest/X require HTTP Basic and reject a body client_secret.
+  assert.ok(src.includes("provider.usesBasicAuthForToken"), "must honour the registry's Basic-auth flag");
+  assert.ok(src.includes('provider.slug === "tiktok"'), "TikTok still names the pair client_key");
+  assert.ok(
+    /usesBasicAuthForToken:\s*true/.test(providersSrc),
+    "at least one provider must declare Basic auth",
+  );
+  // Threads cannot refresh with grant_type=refresh_token.
+  assert.ok(src.includes('provider.refreshKind === "threads_long_lived"'));
+  assert.ok(src.includes("th_refresh_token"));
   assert.ok(src.includes('integration.status === "connected" ? "connected" : "action_required"'));
   assert.ok(src.includes("encryptSecret(parsed.access_token)"));
 });

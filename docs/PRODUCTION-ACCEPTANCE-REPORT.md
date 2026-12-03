@@ -1,65 +1,107 @@
 # Production acceptance report
 
-**Candidate:** branch `arena/22242227-alo-learning-journey-productio`, based on `e4d3a4113d8240b66e27b98183b93fd15b8d04d5`.
-**Production acceptance: `BLOCKED — EXTERNAL CREDENTIALS, APPROVAL OR INFRASTRUCTURE REQUIRED`.**
-Nothing was deployed, migrated, or written to production. No production endpoint, VPS, database or provider console was accessed.
+**Code under review:** `e9b49a155f8e9b807c362b7cf7ffd14a604e6b65` + this change.
+**Overall: PARTIAL — IMPLEMENTED, SOME TESTS OR PROVIDERS BLOCKED.**
 
-## 1. What is proven about the candidate
+Nothing in this report was deployed to production by this work. No production data,
+session, user, integration, file or setting was touched.
+
+---
+
+## 1. Baseline — corrected against the brief
+
+The brief stated the latest observed `main` commit was
+`e4d3a4113d8240b66e27b98183b93fd15b8d04d5` and that the Deploy to VPS workflow was
+failing (Docker build FAIL, CI FAIL, Browser E2E FAIL, deploy SKIPPED).
+
+**That baseline is stale.** Verified via GitHub Actions on 2026-12-03:
+
+| Fact | Value |
+|---|---|
+| `origin/main` HEAD | `e9b49a155f8e9b807c362b7cf7ffd14a604e6b65` |
+| That commit | *Merge pull request #72 from tech360-bd/arena/22242227-…* |
+| Run `47007280352` (CI, main, `e9b49a1`) | **✓ success** — `validate`, `Docker build & runtime smoke`, `Browser E2E (Playwright)`, `Secret scan` |
+| Run `47007280359` (Deploy to VPS, main, `e9b49a1`) | **✓ success** — `validate`, `network-preflight`, `Secret scan`, `Docker build & runtime smoke`, `Browser E2E (Playwright)` all ✓ |
+
+So, at the commit this branch is based on, **CI is green and the deploy workflow's
+verification stage is green**. The specific failures named in the brief no longer
+reproduce. Only warnings remain (actions pinned to moving refs — advisories, not
+failures).
+
+The `deploy` job itself was not observed executing in that run (it is gated on
+`vars.VPS_DEPLOY_ENABLED` and the production approval gate), which is separate from
+"verification failed".
+
+## 2. What this change verifies (local, reproducible)
 
 | Gate | Command | Result |
 |---|---|---|
-| Typecheck | `npx tsc --noEmit` | **PASS** (0 errors) |
-| Lint | `npx eslint .` | **PASS** (0 errors, 0 warnings) |
-| Unit/contract tests | `node scripts/run-unit-tests.mjs` | **PASS** — 546 tests, 0 failures |
-| Migration verifier | `npm run verify:migrations` | **PASS** — 180 models, 2368 columns, 108 expression defaults, no destructive SQL |
-| Production build | `npm run build` | **PASS** — standalone build; `RELEASE_SHA` written |
-| CI (all jobs) | `gh pr checks 59` | **PASS** — secret scan, validate, Docker smoke, Browser E2E |
-| Live boot with auth enforced | `NODE_ENV=production ALO_REQUIRE_AUTH=true` on the built server | App boots; `/dashboard` → 307 `/login`; audited APIs → 401; `/api/health` → 503 without a datastore |
+| Unit/integration tests | `npm test` | **666 / 666 pass** |
+| TypeScript | `npx tsc --noEmit` | **clean** |
+| ESLint | `npm run lint` | **clean** |
+| Production build | `npx next build` | **✓ compiled**, 170/170 static pages |
+| Standalone boot | `node .next/standalone/server.js` | **✓ ready**, serves on the bound port |
+| Smoke harness | `scripts/verification/smoke-standalone.mjs` | 8/19 probes pass; all 11 others require a database/service and return honest 503s |
+| Release SHA honesty | embedded marker | `releaseSha` equals the checked-out commit |
 
-## 2. CI is now green (first time on this repository)
+New tests added by this change (30 total): `oauth-authorization-url.test.mjs` (11),
+`provider-oauth-protocol.test.mjs` (13), `oauth-security-controls.test.mjs` (6).
 
-The previously red pipeline was **not** caused by the social changes. The check-run annotations finally made the cause readable (the log archive returns EOF from this environment):
+## 3. Status by acceptance criterion
 
-```
-Migration name: 20261128000000_marketplace_and_business_directory
-Database error code: 1101
-Database error: BLOB, TEXT, GEOMETRY or JSON column 'retryConfig' can't have a default value
-```
-
-A literal default on a TEXT column. MySQL/MariaDB require the expression form `DEFAULT ('{}')`; this was the **only** such line across all eleven migrations. Fixing it revealed a second, independent breakage: `EXPECTED_MIGRATIONS` still listed 9 of the 11 migrations, so the isolated-MySQL check failed on its own bookkeeping (`applied=11, failed=0`) even after the schema applied cleanly.
-
-Both are fixed, each with a test that catches the regression on a machine with no database.
-
-| Job | Before | After |
+| Criterion (brief §15) | Status | Evidence |
 |---|---|---|
-| Secret scan | PASS | PASS |
-| validate (lint, typecheck, unit tests, isolated migrations + drift, backup/restore) | **FAIL** (1101, then count) | **PASS** |
-| Docker build & runtime smoke | **FAIL** | **PASS** |
-| Browser E2E (Playwright) | **FAIL** (never reached Playwright) | **PASS** (3m55s) |
-| Deploy | SKIPPED | SKIPPED (no approval) |
+| OAuth authorization works | **BLOCKED** | URL construction proven by executed tests per provider; no live consent possible here |
+| Correct provider identity obtained | **PARTIAL** | introspection implemented (Google `tokeninfo` w/ audience check, Meta `/me/permissions` + `/me`, X/TikTok/Pinterest/LinkedIn/Threads identity calls) — never executed against a live provider |
+| Actual account/resource discovered | **PARTIAL** | discoverers for Meta Pages/IG, Google, YouTube, TikTok, Pinterest, LinkedIn ACLs, X, Threads, Telegram; unproven live |
+| Required scopes verified | **PARTIAL** | requested ≠ granted enforced; `parseGrantedScopes` returns `null` when absent |
+| Tokens securely stored | **PASS** | AES-256-GCM, random IV, tamper detection — executed test |
+| Connection survives page refresh | **BLOCKED** | requires DB + browser |
+| Test API call succeeds | **BLOCKED** | no credentials |
+| Refresh/revocation verified | **PARTIAL** | rotation + `invalid_grant → revoked` logic; Google-only remote revoke; not executed live |
+| Tenant isolation passes | **PARTIAL** | every query scoped by session `companyId`; two-tenant execution blocked |
+| An authorized test post is accepted by a provider | **BLOCKED** | no posts were made |
+| Every visible feature documented with a test result | **PARTIAL** | 24 views inventoried; source-level mapping complete; browser execution blocked |
 
-Run: https://github.com/tech360-bd/ALO-LEARNING-JOURNEY-PRODUCTION/actions/runs/46665940687
+## 4. Deployment blockers (unchanged and respected)
 
-## 3. What CI's green does NOT prove
+Do **not** bypass these:
 
-1. **Browser E2E is narrow.** `e2e/app.spec.ts` is 5 tests: public pages render, unauthenticated protected boundaries fail closed (including `/api/social-accounts`), the contact form, admin sign-in, and a tenant sign-up that navigates Billing, Social Accounts and Contact Center. It asserts the Social Accounts **view renders** — it does **not** click Connect, open a provider popup, complete a callback, discover a resource, or verify a connection.
-2. **No provider credential, app review, or test account** exists for any platform in `SOCIAL-PROVIDER-SETUP.md`; no provider is `CONNECTED AND VERIFIED`, and no real post was published.
-3. **No production datastore or environment was touched.** CI uses an ephemeral MySQL; production schema history, data and restore capability are still unconfirmed.
-4. **The running production SHA is unknown.** `DEPLOYMENT.md` still requires backup, isolated restore, schema/history review, migration rehearsal, exact-SHA evidence and human approval.
-5. **The local checkout still cannot `prisma generate`** (engine download blocked), so local typechecking runs against the `any`-typed Prisma stub. CI's `validate` job does generate properly and passes.
+1. **No access to the production host.** `learn.alolabs.net` returns `HTTP 000`
+   from the audit sandbox; the deploy job needs Tailscale + VPS SSH secrets.
+2. **No production database.** The authorize route refuses to issue an OAuth URL
+   when state cannot be persisted (503 `datastore_unavailable`) — correct behaviour,
+   but it means an OAuth connection cannot be created without the DB.
+3. **No provider credentials or App Review.** Meta, TikTok, LinkedIn, Threads and
+   Pinterest need review/approval before real accounts can be connected.
+4. **No approval to publish real content.**
+5. **Production approval gate** is configured in `deploy.yml` and was not invoked.
 
-## 4. Release gate (unchanged, must not be bypassed)
+## 5. What is required to move from PARTIAL to PASS
 
-1. ~~Retrieve and fix the failing CI/deploy jobs~~ — **done**: the 1101 default and the stale `EXPECTED_MIGRATIONS` were the cause; the branch is green.
-2. Provide an isolated MySQL for migration rehearsal against a **production-shaped copy**; produce a full backup and prove an isolated restore. (CI already applies the chain twice to an empty database; that is not a rehearsal against real data.)
-3. Review and rehearse every pending migration; confirm `prisma/schema.prisma` matches the migration chain.
-4. Confirm the production source commit and running SHA through approved read-only access.
-5. Obtain explicit human approval for the production window.
-6. Deploy only the verified commit through the guarded workflow; never toggle the guard variables.
-7. Verify `/api/health`, `RELEASE_SHA`, and run authorised live E2E afterwards.
+In order, with the safeguards already documented in `DEPLOYMENT.md`:
 
-## 5. Data-safety notes specific to this change
+1. Confirm the running commit on the VPS matches the released SHA
+   (`/api/health` → `releaseSha`); the smoke probe already checks this contract.
+2. Take a full database backup and rehearse restore in an isolated database.
+3. Review and rehearse migrations; `npm run verify:migrations` must pass.
+4. Set production env: `NEXT_PUBLIC_SITE_URL`, `NEXTAUTH_URL`, `NEXTAUTH_SECRET`,
+   `VAULT_ENCRYPTION_KEY`, and at least one provider's client pair.
+5. Register the provider redirect URIs exactly (`SOCIAL-PROVIDER-SETUP.md`).
+6. Deploy only the verified release; confirm health + `releaseSha`.
+7. Run the 17-step browser E2E against production with an authorized test account
+   (`ADMIN-DASHBOARD-E2E-REPORT.md` §5).
+8. Publish one approved test post per platform; record provider post ids.
 
-- No destructive schema change was introduced. One writer was fixed to supply `errorLog`/`retryConfig` explicitly, which is a **safety** fix for databases created before those `dbgenerated` defaults existed (MySQL 1364 / P2011 on insert).
-- OAuth callbacks now write `action_required` rather than `connected`. Existing rows that were previously (wrongly) `connected` without verified scopes/resources will be re-evaluated on their next `validate` call; nothing rewrites them automatically.
-- Existing `SocialAccount`, `SocialConnection` and `ToolConnection` rows are **not migrated or deleted**. They simply stop being read as proof of a live connection.
+## 6. Honest bottom line
+
+- The social connection path is **no longer fake**: legacy endpoints return 410,
+  the ledger derives `verified` only from stored provider facts, and the callback
+  never promotes requested scopes to granted scopes.
+- This change fixed **five protocol-level defects** that would have made real
+  connections fail at the provider (scope delimiters, Pinterest scope set, X Basic
+  auth, X mandatory PKCE, LinkedIn ACL permission) and **implemented Threads OAuth
+  end-to-end** and **Telegram as a truthful manual provider**.
+- **No provider is marked CONNECTED AND VERIFIED. No publishing is marked LIVE AND
+  VERIFIED. The dashboard is NOT FULLY VERIFIED.**
+- Remaining work is external-credential and infrastructure bound, not code bound.
