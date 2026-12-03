@@ -47,6 +47,20 @@ The `deploy` job itself was not observed executing in that run (it is gated on
 New tests added by this change (30 total): `oauth-authorization-url.test.mjs` (11),
 `provider-oauth-protocol.test.mjs` (13), `oauth-security-controls.test.mjs` (6).
 
+### CI on this exact change (PR #73, run `47010875626`)
+
+| Job | Result |
+|---|---|
+| `validate` (migrations, schema drift, lint, typecheck, full unit suite, real-DB tenant workflows, production build, standalone smoke) | **pass** — 5m16s |
+| `Docker build & runtime smoke` | **pass** — 4m53s |
+| `Browser E2E (Playwright)` | **pass** — 3m36s |
+| `Secret scan` | **pass** |
+
+This is the strongest available evidence that the change is not broken: the unit
+suite ran inside CI, the container builds and boots, and a **real Chromium** drove
+the built application. It is still not provider evidence — CI has no social OAuth
+credentials, so the OAuth handshake itself remains BLOCKED.
+
 ## 3. Status by acceptance criterion
 
 | Criterion (brief §15) | Status | Evidence |
