@@ -148,7 +148,7 @@ interface ConfigFile {
 
 async function readFile(): Promise<ConfigFile> {
   try {
-    const raw = await fs.readFile(runtimeConfigPath(), "utf8");
+    const raw = await fs.readFile(/*turbopackIgnore: true*/ runtimeConfigPath(), "utf8");
     const parsed = JSON.parse(raw) as ConfigFile;
     if (!parsed || typeof parsed !== "object" || typeof parsed.values !== "object") {
       return { version: 1, values: {} };
@@ -252,7 +252,7 @@ export function runtimeEnvSync(name: string): string | undefined {
  */
 function readFileSyncCached(): boolean {
   try {
-    const raw = readFileSync(runtimeConfigPath(), "utf8");
+    const raw = readFileSync(/*turbopackIgnore: true*/ runtimeConfigPath(), "utf8");
     const parsed = JSON.parse(raw) as ConfigFile;
     if (!parsed || typeof parsed !== "object" || typeof parsed.values !== "object") {
       cache = { file: { version: 1, values: {} }, loadedAt: Date.now() };

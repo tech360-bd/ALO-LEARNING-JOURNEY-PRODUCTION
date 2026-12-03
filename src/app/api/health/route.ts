@@ -226,9 +226,9 @@ async function resolveServedRelease() {
   // the deploy script's markers were never written. Cheap, read-only, and it
   // cannot invent a SHA: a non-git directory simply returns nothing.
   const candidates = [
-    ...RELEASE_SHA_FILES.map((name) => path.join(process.cwd(), name)),
+    ...RELEASE_SHA_FILES.map((name) => path.join(/*turbopackIgnore: true*/ process.cwd(), name)),
     // `current/RELEASE_SHA` is the atomic-release pointer used on the VPS.
-    path.join(process.cwd(), "..", "..", "current", "RELEASE_SHA"),
+    path.join(/*turbopackIgnore: true*/ process.cwd(), "..", "..", "current", "RELEASE_SHA"),
   ];
   await Promise.all(
     candidates.map(async (file) => {
