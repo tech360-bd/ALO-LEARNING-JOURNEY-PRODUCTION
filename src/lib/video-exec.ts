@@ -7,7 +7,7 @@ import { promisify } from "node:util";
 const execFileAsync = promisify(execFile);
 
 const FONT_CANDIDATES = [
-  path.join(process.cwd(), "public", "fonts", "HindSiliguri-Bold.ttf"),
+  path.join(/*turbopackIgnore: true*/ process.cwd(), "public", "fonts", "HindSiliguri-Bold.ttf"),
   "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
   "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
 ];
@@ -42,7 +42,7 @@ export async function execAsync(
 export function resolveVideoFontFile(): string {
   for (const candidate of FONT_CANDIDATES) {
     try {
-      if (fsSync.existsSync(candidate)) return candidate;
+      if (fsSync.existsSync(/*turbopackIgnore: true*/ candidate)) return candidate;
     } catch {
       // keep trying
     }
@@ -96,15 +96,15 @@ export async function resolveSafeMediaInputPath(rawPath: unknown): Promise<strin
     path.resolve(process.cwd(), "storage"),
     path.resolve(process.cwd(), "public"),
   ];
-  const candidate = path.resolve(process.cwd(), trimmed);
+  const candidate = path.resolve(/*turbopackIgnore: true*/ process.cwd(), trimmed);
   const insideRoot = allowedRoots.some(
     (root) => candidate.startsWith(`${root}${path.sep}`)
   );
   if (!insideRoot) return null;
   try {
-    const real = await fs.realpath(candidate);
+    const real = await fs.realpath(/*turbopackIgnore: true*/ candidate);
     const realRoots = await Promise.all(
-      allowedRoots.map((r) => fs.realpath(r).catch(() => r))
+      allowedRoots.map((r) => fs.realpath(/*turbopackIgnore: true*/ r).catch(() => r))
     );
     const realInside = realRoots.some(
       (root) => real.startsWith(`${root}${path.sep}`)

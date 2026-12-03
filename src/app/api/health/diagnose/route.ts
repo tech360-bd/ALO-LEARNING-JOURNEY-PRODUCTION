@@ -59,8 +59,8 @@ export function describeDsn(raw: string | undefined): {
 async function readReleaseFiles() {
   const files: Record<string, string> = {};
   const candidates = [
-    ...RELEASE_SHA_FILES.map((name) => path.join(process.cwd(), name)),
-    path.join(process.cwd(), "..", "..", "current", "RELEASE_SHA"),
+    ...RELEASE_SHA_FILES.map((name) => path.join(/*turbopackIgnore: true*/ process.cwd(), name)),
+    path.join(/*turbopackIgnore: true*/ process.cwd(), "..", "..", "current", "RELEASE_SHA"),
   ];
   await Promise.all(
     candidates.map(async (file) => {
@@ -268,7 +268,7 @@ export async function GET() {
         nodeEnv: process.env.NODE_ENV ?? "unset",
         node: process.version,
         cwd: path.basename(process.cwd()) === "standalone" ? "<app>/.next/standalone" : "<app>",
-        envFileLoaded: await fs.access(path.join(process.cwd(), ".env")).then(() => true, () => false),
+        envFileLoaded: await fs.access(path.join(/*turbopackIgnore: true*/ process.cwd(), ".env")).then(() => true, () => false),
         pmId: process.env.pm_id ?? null,
       },
       release,

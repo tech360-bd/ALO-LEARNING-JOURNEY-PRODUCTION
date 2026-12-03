@@ -52,6 +52,19 @@ const nextConfig: NextConfig = {
   //   storage/**|upload/**|download/**               → runtime media, must never be baked into a release
   // Nothing on a request path lives in those directories, and the standalone
   // smoke test boots the server to prove it.
+  // Files the standalone release needs that the tracer cannot infer.
+  //
+  // `prisma/` used to land in `.next/standalone` only as a side effect of the
+  // whole-project trace that Turbopack warned about ("Dynamic filesystem access
+  // causes tracing of the whole project"). Opting those dynamic reads out (to fix
+  // the warnings) removed the side effect, and `scripts/verify-standalone.mjs`
+  // then failed with "prisma — Prisma schema is missing", breaking the production
+  // build. Declaring it here makes the dependency explicit instead of accidental,
+  // so `prisma migrate deploy` works from the release regardless of how much the
+  // tracer decides to include.
+  outputFileTracingIncludes: {
+    "*": ["prisma/**"],
+  },
   outputFileTracingExcludes: {
     // `.next/**` is deliberately NOT excluded: Turbopack emits runtime chunks
     // under `.next/server/chunks/` that the tracer must keep, and excluding them

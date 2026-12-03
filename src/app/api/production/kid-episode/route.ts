@@ -79,29 +79,29 @@ export async function POST(req: Request) {
   // Script first. Deterministic by default; a caller may pass a candidate for
   // validation, but a rejected candidate falls back to the reviewed script
   // rather than blocking the episode.
-      let script = buildDeterministicKidScript(set);
-      let scriptWarnings: string[] = [];
+  let script = buildDeterministicKidScript(set);
+  let scriptWarnings: string[] = [];
 
-      // AI rewriting is opt-in per request: it costs a model call, and the
-      // deterministic script is already publishable.
-      if (body.useAi === true) {
-        const enhanced = await enhanceKidScriptWithAi(set, async (messages) => {
-          const result = await chainChat(messages, { temperature: 0.7 });
-          return result.text;
-        });
-        if (enhanced) {
-          script = enhanced.script;
-          scriptWarnings.push(...enhanced.notes);
-        } else {
-          scriptWarnings.push("AI rewrite unavailable; using the reviewed script.");
-        }
-      }
+  // AI rewriting is opt-in per request: it costs a model call, and the
+  // deterministic script is already publishable.
+  if (body.useAi === true) {
+    const enhanced = await enhanceKidScriptWithAi(set, async (messages) => {
+      const result = await chainChat(messages, { temperature: 0.7 });
+      return result.text;
+    });
+    if (enhanced) {
+      script = enhanced.script;
+      scriptWarnings.push(...enhanced.notes);
+    } else {
+      scriptWarnings.push("AI rewrite unavailable; using the reviewed script.");
+    }
+  }
 
-      if (body.candidateScript) {
-        const validated = validateKidScript(body.candidateScript, set);
-        if (validated.ok) script = validated.script;
-        else scriptWarnings = validated.errors;
-      }
+  if (body.candidateScript) {
+    const validated = validateKidScript(body.candidateScript, set);
+    if (validated.ok) script = validated.script;
+    else scriptWarnings = validated.errors;
+  }
 
   const plan = buildKidPlatformPlan(script);
   const binaries = localMediaBinaries();

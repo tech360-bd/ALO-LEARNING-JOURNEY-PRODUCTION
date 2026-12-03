@@ -8,7 +8,7 @@ import { execAsync } from "@/lib/video-exec";
 import { transcribe } from "@/lib/asr-engine";
 import { chainChat } from "@/lib/ai-chain";
 
-export const PRODUCTION_MEDIA_ROOT = path.resolve(process.cwd(), "storage", "production");
+export const PRODUCTION_MEDIA_ROOT = path.resolve(/*turbopackIgnore: true*/ process.cwd(), "storage", "production");
 
 export const EXPORT_PRESETS = {
   youtube_landscape: { label: "YouTube Landscape (16:9)", width: 1920, height: 1080, aspect: "16:9", maxDurationSec: 3600 },
@@ -56,7 +56,7 @@ export async function resolvePrivateProductionPath(relOrStored: string): Promise
   if (!relOrStored || relOrStored.includes("\0")) return null;
   const candidate = path.isAbsolute(relOrStored)
     ? path.resolve(relOrStored)
-    : path.resolve(process.cwd(), relOrStored.replace(/^\/+/, ""));
+    : path.resolve(/*turbopackIgnore: true*/ process.cwd(), relOrStored.replace(/^\/+/, ""));
   if (!candidate.startsWith(`${PRODUCTION_MEDIA_ROOT}${path.sep}`)) return null;
   try {
     const realRoot = await fs.realpath(PRODUCTION_MEDIA_ROOT).catch(() => PRODUCTION_MEDIA_ROOT);

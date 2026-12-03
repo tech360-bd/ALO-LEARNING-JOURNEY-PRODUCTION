@@ -216,7 +216,7 @@ export async function processPublishingQueueItem(queueItemId: string, companyId?
 
   const resolvedPath = path.isAbsolute(mediaFilePath)
     ? mediaFilePath
-    : path.resolve(process.cwd(), mediaFilePath);
+    : path.resolve(/*turbopackIgnore: true*/ process.cwd(), mediaFilePath);
 
   const cred = await resolvePlatformCredential(
     item.platform as "youtube" | "facebook" | "tiktok",
@@ -289,7 +289,7 @@ export async function processPublishingQueueItem(queueItemId: string, companyId?
       if (thumb?.imagePath) {
         const thumbPath = path.isAbsolute(thumb.imagePath)
           ? thumb.imagePath
-          : path.resolve(process.cwd(), thumb.imagePath);
+          : path.resolve(/*turbopackIgnore: true*/ process.cwd(), thumb.imagePath);
         await setYouTubeThumbnail({ accessToken: cred.accessToken, videoId: res.videoId, imagePath: thumbPath });
       }
     }

@@ -1,4 +1,6 @@
 import test from "node:test";
+import fs from "node:fs/promises";
+import os from "node:os";
 import assert from "node:assert/strict";
 import { createServer } from "node:http";
 import { execFile } from "node:child_process";
@@ -88,10 +90,10 @@ function serve({ health = "ours", routes = {}, session = "granted" }) {
   });
 }
 
-async function gate(args, env = {}) {
+async function gate(args, env = {}, cwd = projectDir) {
   try {
     const { stdout, stderr } = await run(process.execPath, [GATE, ...args], {
-      cwd: projectDir,
+      cwd,
       env: { PATH: process.env.PATH, ...env },
     });
     return { code: 0, out: `${stdout}${stderr}`, stdout, stderr };
@@ -260,9 +262,21 @@ test("an unreachable server fails instead of passing quietly", async () => {
 test("without an expected SHA the gate refuses to guess", async () => {
   const { server, port } = await serve({});
   try {
-    const { code, out } = await gate(["--base", base(port)], { EXPECT_SHA: "" });
-    assert.equal(code, 2, out);
-    assert.match(out, /no expected SHA/);
+    // This test must prove the gate exits 2 when NO SHA can be discovered, so it
+    // has to run somewhere no build artifact exists. `EXPECT_SHA: ""` alone is not
+    // enough: the gate falls back to reading `.next/standalone/RELEASE_SHA`, which
+    // a local `npm run build` leaves behind — so on a machine that had just built,
+    // this assertion failed for a reason that had nothing to do with the gate.
+    // A temp cwd with no RELEASE_SHA files makes the "nothing to discover" case
+    // real instead of accidental.
+    const empty = await fs.mkdtemp(path.join(os.tmpdir(), "release-gate-"));
+    try {
+      const { code, out } = await gate(["--base", base(port)], { EXPECT_SHA: "" }, empty);
+      assert.equal(code, 2, out);
+      assert.match(out, /no expected SHA/);
+    } finally {
+      await fs.rm(empty, { recursive: true, force: true });
+    }
   } finally {
     server.close();
   }
